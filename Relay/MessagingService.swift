@@ -3021,10 +3021,13 @@ final class MessagingService {
 
     /// Idempotent: existing message ids are skipped.
     func importBackupSnapshot(_ snapshot: BackupSnapshot) {
+        // A snapshot only adds groups or moves them forward. The relay can serve
+        // an old one, and an older roster could re-add a removed member and
+        // hand them the next sender key.
         for g in snapshot.groups {
             try? storage.messages.upsertGroup(
                 id: g.id, name: g.name, distributionId: g.distributionId, revision: g.revision,
-                members: g.members, admins: g.admins, isAnnounceOnly: g.isAnnounceOnly
+                members: g.members, admins: g.admins, isAnnounceOnly: g.isAnnounceOnly, onlyIfNewer: true
             )
         }
         for c in snapshot.conversations {

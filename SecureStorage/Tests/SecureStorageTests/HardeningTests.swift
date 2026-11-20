@@ -369,6 +369,43 @@ struct OwnAccountAndGroupGuardTests {
         )
         #expect(try messages.group(id: groupId)?.members.sorted() == ["bob", "me"])
     }
+
+    /// A replayed backup from before Mallory was removed must not bring her back.
+    @Test func restoredGroupNeverRollsBack() throws {
+        let storage = try SecureStore(path: tempPath(), key: .random(), credentials: Credentials())
+        let messages = storage.messages
+        let groupId = UUID().uuidString
+        let oldDistribution = UUID().uuidString
+        let newDistribution = UUID().uuidString
+
+        try messages.upsertGroup(id: groupId, name: "Friends", distributionId: oldDistribution,
+                                 revision: 5, members: ["me", "bob", "mallory"], admins: ["me", "mallory"])
+        // Mallory removed: new revision and sender-key epoch.
+        try messages.upsertGroup(id: groupId, name: "Friends", distributionId: newDistribution,
+                                 revision: 6, members: ["me", "bob"], admins: ["me"])
+
+        // The revision-5 copy comes back from a restore, and so does a same-revision copy.
+        #expect(try !messages.upsertGroup(id: groupId, name: "Friends", distributionId: oldDistribution,
+                                          revision: 5, members: ["me", "bob", "mallory"],
+                                          admins: ["me", "mallory"], onlyIfNewer: true))
+        #expect(try !messages.upsertGroup(id: groupId, name: "Friends", distributionId: oldDistribution,
+                                          revision: 6, members: ["me", "bob", "mallory"],
+                                          admins: ["me", "mallory"], onlyIfNewer: true))
+        let group = try #require(try messages.group(id: groupId))
+        #expect(group.revision == 6)
+        #expect(group.distributionId == newDistribution)
+        #expect(group.members.sorted() == ["bob", "me"])
+        #expect(group.admins == ["me"])
+
+        // A newer copy, or a group not yet here, still restores.
+        #expect(try messages.upsertGroup(id: groupId, name: "Friends", distributionId: newDistribution,
+                                         revision: 7, members: ["me", "bob", "carol"], onlyIfNewer: true))
+        #expect(try messages.group(id: groupId)?.members.sorted() == ["bob", "carol", "me"])
+        let other = UUID().uuidString
+        #expect(try messages.upsertGroup(id: other, name: "New", distributionId: UUID().uuidString,
+                                         revision: 3, members: ["me", "bob"], onlyIfNewer: true))
+        #expect(try messages.group(id: other)?.revision == 3)
+    }
 }
 
 struct MessageRequestTests {

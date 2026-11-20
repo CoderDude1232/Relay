@@ -682,12 +682,21 @@ public final class MessageStore: @unchecked Sendable {
 
     /// Creates or updates a group's state and roster, and makes sure it has a
     /// conversation row (peer_account == group id).
+    /// With `onlyIfNewer`, a group already stored at the same or a later
+    /// revision is left alone and this returns false: a restored or replayed
+    /// copy must never roll a roster or sender-key epoch back.
+    @discardableResult
     public func upsertGroup(
         id: String, name: String, distributionId: String, revision: Int64, members: [String],
-        admins: [String] = [], isAnnounceOnly: Bool? = nil
-    ) throws {
+        admins: [String] = [], isAnnounceOnly: Bool? = nil, onlyIfNewer: Bool = false
+    ) throws -> Bool {
         let adminsJSON = (try? JSONEncoder().encode(admins)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
-        try db.transaction {
+        return try db.transaction {
+            if onlyIfNewer,
+               let current = try db.query("SELECT revision FROM group_state WHERE id = ?", [.text(id)]).first?[0].int64,
+               current >= revision {
+                return false
+            }
             // Group and 1:1 conversations share the peer_account key. A group id
             // equal to an existing 1:1 peer, or to our own account (Note to Self),
             // must never turn that chat into a group; otherwise a forged group-create
@@ -752,6 +761,7 @@ public final class MessageStore: @unchecked Sendable {
                     [.text(id), .text(member)]
                 )
             }
+            return true
         }
     }
 

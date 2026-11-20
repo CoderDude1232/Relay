@@ -295,16 +295,17 @@ extension MessagingService {
         importStored(plaintext)
     }
 
-    /// The chat list, plus the recovery key kept alongside it. The list is
-    /// merged in as always; the recovery key is taken only from a copy at
-    /// least as new as one this device has seen, so a stale copy served by
-    /// the relay can't bring back a key that was replaced.
+    /// The chat list, plus the recovery key kept alongside it. A copy older
+    /// than one this device has already seen is ignored entirely: the relay can
+    /// replay any old copy, and it would bring back replaced keys, removed
+    /// group members and old profile keys.
     private func importStored(_ plaintext: Data) {
         let object = try? JSONSerialization.jsonObject(with: plaintext) as? [String: Any]
         let writtenAt = (object?[Self.writtenAtField] as? NSNumber)?.int64Value ?? 0
         let seen = storageSeenAt
+        guard writtenAt >= seen else { return }
         if writtenAt > seen { storageSeenAt = writtenAt }
-        if writtenAt >= seen, let key = object?["recoveryKey"] as? String, !key.isEmpty {
+        if let key = object?["recoveryKey"] as? String, !key.isEmpty {
             setKV(Self.recoveryKeyKV, Data(key.utf8))
         }
         if let snapshot = try? JSONDecoder().decode(BackupSnapshot.self, from: plaintext) {
