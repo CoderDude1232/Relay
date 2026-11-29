@@ -61,19 +61,38 @@ public enum RelayAPIError: Error, LocalizedError {
 /// to the key, when the relay answers 428 for an account whose hash predates
 /// keys; it then stores a hash of the key instead.
 public struct AccountPasswordProof: Sendable {
-    public let key: String
+    /// The older derivation under a salt shared by every account; sent only
+    /// while the account's stored password is still of it (`pinLegacy`).
+    public let key: String?
+    /// The current one: hardened by the relay's password OPRF and stretched
+    /// under `salt`, the account's own (server README "Account password").
+    public let key2: String?
+    public let salt: Data?
     public var legacy: String?
 
     public init(key: String, legacy: String? = nil) {
         self.key = key
+        self.key2 = nil
+        self.salt = nil
         self.legacy = legacy
+    }
+
+    public init(key2: String, salt: Data, olderKey: String? = nil) {
+        self.key = olderKey
+        self.key2 = key2
+        self.salt = salt
+        self.legacy = nil
     }
 
     /// 428: the account's password needs its one-time upgrade (send `legacy` too).
     public static let upgradeRequiredStatus = 428
 
     func addFields(to body: inout [String: String]) {
-        body["accountPasswordKey"] = key
+        if let key { body["accountPasswordKey"] = key }
+        if let key2, let salt {
+            body["accountPasswordKey2"] = key2
+            body["accountPasswordSalt"] = salt.base64URLEncoded
+        }
         if let legacy, !legacy.isEmpty { body["accountPassword"] = legacy }
     }
 }
@@ -105,6 +124,10 @@ public struct TwoStepRequired: Error, Decodable, Sendable, Equatable {
     public let rawMethods: [String]
     /// Whether the account has a recovery key, which always works instead.
     public let recoveryKey: Bool
+    /// For a PIN answer: the account's password salt, and whether the older
+    /// key must be sent too (its stored password predates per-account salts).
+    public let pinSalt: Data?
+    public let pinLegacy: Bool
 
     public var method: Method? { Method(rawValue: rawMethod) }
     /// The methods on, the account's first one first.
@@ -113,7 +136,9 @@ public struct TwoStepRequired: Error, Decodable, Sendable, Equatable {
         return all.isEmpty ? [method].compactMap { $0 } : all
     }
 
-    enum CodingKeys: String, CodingKey { case ticket, rawMethod = "method", rawMethods = "methods", recoveryKey }
+    enum CodingKeys: String, CodingKey {
+        case ticket, rawMethod = "method", rawMethods = "methods", recoveryKey, pinSalt, pinLegacy
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -121,13 +146,17 @@ public struct TwoStepRequired: Error, Decodable, Sendable, Equatable {
         rawMethod = try c.decode(String.self, forKey: .rawMethod)
         rawMethods = try c.decodeIfPresent([String].self, forKey: .rawMethods) ?? []
         recoveryKey = try c.decodeIfPresent(Bool.self, forKey: .recoveryKey) ?? false
+        pinSalt = try c.decodeIfPresent(String.self, forKey: .pinSalt).flatMap { Data(base64URL: $0) }
+        pinLegacy = try c.decodeIfPresent(Bool.self, forKey: .pinLegacy) ?? false
     }
 
-    public init(ticket: String, method: Method, recoveryKey: Bool) {
+    public init(ticket: String, method: Method, recoveryKey: Bool, pinSalt: Data? = nil, pinLegacy: Bool = false) {
         self.ticket = ticket
         self.rawMethod = method.rawValue
         self.rawMethods = [method.rawValue]
         self.recoveryKey = recoveryKey
+        self.pinSalt = pinSalt
+        self.pinLegacy = pinLegacy
     }
 }
 
@@ -1677,6 +1706,9 @@ public struct StepUpChallenge: Sendable, Identifiable {
     /// For a passkey step.
     public let challenge: Data?
     public let credentialIds: [Data]
+    /// For a PIN step (see TwoStepRequired.pinSalt).
+    public let pinSalt: Data?
+    public let pinLegacy: Bool
     public var id: String { ticket }
 }
 
@@ -1823,6 +1855,8 @@ extension RelayAPIClient {
             let methods: [String]?
             let challenge: String?
             let credentialIds: [String]?
+            let pinSalt: String?
+            let pinLegacy: Bool?
         }
         let r: Response = try await request("POST", "v1/accounts/me/two-step/challenge", body: [String: String]())
         guard !r.method.isEmpty, let ticket = r.ticket else { return nil }
@@ -1833,8 +1867,34 @@ extension RelayAPIClient {
                 return listed.isEmpty ? [TwoStepRequired.Method(rawValue: r.method)].compactMap { $0 } : listed
             }(),
             challenge: r.challenge.flatMap { Data(base64URL: $0) },
-            credentialIds: (r.credentialIds ?? []).compactMap { Data(base64URL: $0) }
+            credentialIds: (r.credentialIds ?? []).compactMap { Data(base64URL: $0) },
+            pinSalt: r.pinSalt.flatMap { Data(base64URL: $0) },
+            pinLegacy: r.pinLegacy ?? false
         )
+    }
+
+    /// Evaluates a blinded PIN for a two-step or step-up ticket that offers
+    /// the PIN (the relay counts it as a guess).
+    public func evaluateTwoStepPin(ticket: String, blinded: Data) async throws -> Data {
+        struct Response: Decodable { let evaluated: String }
+        let r: Response = try await request("POST", "v1/accounts/two-step/pin-evaluate",
+                                            body: ["ticket": ticket, "blinded": blinded.base64EncodedString()],
+                                            authenticated: false)
+        guard let evaluated = Data(base64Encoded: r.evaluated), evaluated.count == 32 else {
+            throw RelayAPIError.malformedResponse
+        }
+        return evaluated
+    }
+
+    /// Evaluates a blinded new PIN, for setting it from a signed-in device.
+    public func evaluateAccountPassword(blinded: Data) async throws -> Data {
+        struct Response: Decodable { let evaluated: String }
+        let r: Response = try await request("POST", "v1/accounts/me/account-password/evaluate",
+                                            body: ["blinded": blinded.base64EncodedString()])
+        guard let evaluated = Data(base64Encoded: r.evaluated), evaluated.count == 32 else {
+            throw RelayAPIError.malformedResponse
+        }
+        return evaluated
     }
 
     /// Answers a step-up challenge; this device may then make sensitive

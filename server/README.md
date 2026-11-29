@@ -233,17 +233,43 @@ Kinds: `passkey_added`, `passkey_removed`, `recovery_key_set`,
 
 ### Account password on the wire
 
-Current clients never send the account password. They send
-`accountPasswordKey`: base64url of Argon2id(password, salt =
-SHA-256("relay-account-password-key-v1")[0..16], opslimit moderate, memlimit
-interactive, 32 bytes). The chat-list blob's password slot uses a different
-derivation (salted with the account id), so the relay can't open it with what
-it receives. Wherever this table says `accountPassword`, a request may carry
-`accountPasswordKey` instead; older clients still send the raw password as
-`accountPassword`. The stored hash records which it is (`k2$` + bcrypt for a
-key). A key never matches a hash of a raw password: the relay doesn't ask for
-the raw password (a malicious relay could at will). Such accounts set a new
+Clients never send the account password (the PIN), only keys derived from it.
+
+**`accountPasswordKey2`** (current) is hardened by a relay-held key and salted
+per account, so a copy of the database or a backup is useless for guessing
+passwords without the relay's key file:
+1. The client blinds P = H2G(SHA-512("Relay-AccountPassword-v2-h2g" ‖ salt ‖
+   password)) on ristretto255 with a random r and sends B = r·P.
+2. The relay answers E = k·B with its password OPRF key k (a scalar derived
+   from the OPRF key: `DeriveKey("account-password-oprf-v1")`, SHA-512, wide
+   reduction). Every evaluation is a guess, so it's limited to 30/account/hour
+   (plus the endpoint's per-IP limit).
+3. The client unblinds N = r⁻¹·E = k·P and sends base64url of Argon2id(N,
+   salt = SHA-256("relay-account-password-key-v2" ‖ salt)[0..16], 3 passes,
+   64 MiB, one lane, 32 bytes) as `accountPasswordKey2`, with the salt as
+   `accountPasswordSalt` (base64url, 16 bytes).
+
+The salt is random per account, chosen by the client when it sets a password.
+The relay keeps it inside the stored hash (`k3$` ‖ base64url(salt) ‖ `$` ‖
+bcrypt("k3:" ‖ key2)) and hands it back in every challenge that offers a PIN
+(`pinSalt`). Test vector: `server/internal/api/password_oprf_test.go`, matched
+by `SecureStorage` `AccountPasswordCryptoTests`.
+
+**`accountPasswordKey`** (older) is Argon2id(password, salt =
+SHA-256("relay-account-password-key-v1")[0..16]), one salt for every account
+(`k2$` + bcrypt). A challenge for an account still stored that way says
+`pinLegacy: true` and gives a salt derived from the relay's key and the account
+id. The client sends both keys, and a correct older key stores the key2 hash in
+its place. A `k3$` hash accepts only `accountPasswordKey2`.
+
+Much older clients send the raw password as `accountPassword` (stored as plain
+bcrypt). A key never matches a hash of a raw password, and the relay never asks
+for the raw password (a malicious relay could at will). Such accounts set a new
 password from a signed-in current client, or reset it.
+
+Wherever a table below says `accountPassword`, a request may carry these
+fields instead. The chat-list blob's password slot uses a different derivation
+(salted with the account id), so the relay can't open it with any of them.
 
 ### Accounts
 
@@ -251,7 +277,8 @@ password from a signed-in current client, or reset it.
 |---|---|---|
 | `POST /v1/accounts` | none | `{username, password, supabaseAccessToken?, accountPassword?}` → `201 {accountId, deviceId, mailboxId}`. Username `^[a-zA-Z0-9._\-]{1,64}$` (unique **case-insensitively**), password 8–1024. A raw `email` field is rejected (`400`). With `supabaseAccessToken` the relay verifies the token with Supabase, links the Supabase user id, and stores the email's OPRF token **only if Supabase reports it confirmed** (`email_confirmed_at`). `409 "username already taken"`; `409` generic "sign in instead" when the identity already belongs to an account; `401` bad token; `503` Supabase unconfigured; `429` >20/IP/hour. |
 | `POST /v1/accounts/oauth` | none (Supabase token) | `{accessToken, password, username?, accountPassword?}`. Verifies the token with Supabase, resolves by Supabase user id, then — **only if the Supabase email is confirmed** — by email token (back-filling an empty Supabase link; never overwriting another user's) → `201 {…, created:true}` for a new account / `200 {…, created:false}` for an existing one, body `{accountId, deviceId, username, mailboxId, created}`. **Signing in to an existing account replaces all of its devices** (a fresh install has no copy of the identity key; like re-registering in Signal): their prekeys and queues are deleted, each gets `DeviceListChanged(DEVICE_REMOVED)` and its socket is closed, then one new device is provisioned (`deviceListVersion` bumped). **Registration lock:** when that existing account has an account password set (at sign-up via `accountPassword`, or `PUT /v1/accounts/me/account-password`), the request must carry it as `accountPassword` — missing → `423 {"error":"account password required"}`, wrong → `423 {"error":"account password incorrect"}`, and nothing is changed. Wrong guesses back off per account like recovery (5 free, then 1 min doubling to ≤24 h → `429 "too many account password attempts; try again later"`, even for the right password while locked). A supplied `accountPassword` always costs one bcrypt (against a dummy hash when the account has no lock), so timing doesn't reveal whether a lock is set. Accounts without an account password sign in as before, unless they have a passkey or recovery key: then `403` (sign in with one of those; the email inbox alone can't take the account over). For a **new** account, `accountPassword` (8–1024) sets its account password. `404` username required (prompt + retry), `409` taken (incl. the username reuse cooldown), `503` Supabase unconfigured. Requires `-supabase-url`/`-supabase-anon-key`. Supabase calls time out after 10 s. |
-| `PUT /v1/accounts/me/account-password` | sig | `{accountPassword}` (8–1024 bytes) → `204`. Sets or changes the account password (bcrypt), which guards email recovery (`POST /v1/accounts/recover`) **and** the sign-in registration lock above. Any signed device of the account may set it. `400` bad length; `429` past 10 changes/account/hour. |
+| `POST /v1/accounts/me/account-password/evaluate` | sig | `{blinded}` (base64, 32 bytes) → `200 {evaluated}`: the OPRF step for a new password (see "Account password on the wire"). `400` bad element; `429` past 30/account/hour; `503` without `-oprf-key`. |
+| `PUT /v1/accounts/me/account-password` | sig | `{accountPasswordKey2, accountPasswordSalt}` (or older `{accountPassword}`, 8–1024 bytes) → `204`. Sets or changes the account password (bcrypt), which guards email recovery (`POST /v1/accounts/recover`) **and** the sign-in registration lock above. Any signed device of the account may set it. `400` bad length; `429` past 10 changes/account/hour. |
 | `POST /v1/accounts/recover` | none | `{email, accountPassword}` → `201 {accountId, username, deviceId, devicePassword, mailboxId}`. **Every** failure (unknown email, no recovery password, wrong password) is the same `401 "recovery failed"` after the same bcrypt work; after 5 failures per email the email is locked out with exponential backoff (1 min doubling, ≤24 h → `429`), applied identically to registered and unregistered emails. Like a social sign-in to an existing account, recovery **replaces all of the account's devices** (each gets `DEVICE_REMOVED` and its socket closed) and provisions one new device; bumps `deviceListVersion`. `503` without OPRF. |
 | `POST /v1/accounts/password-reset` | none | `{accessToken, accountPassword, password}` (both passwords 8–1024) → `201 {accountId, username, deviceId, mailboxId}`. "Forgot password": `accessToken` must be a Supabase session minted by a **password-recovery code** (its `amr` has a `recovery` entry) **within 15 minutes**, for a confirmed email — any other session gets `403`, so a stolen sign-in can't bypass the account-password lock. Finds the account by Supabase user id, then by email token (`404` if none); sets the new account password; like any fresh sign-in, **replaces all devices** with this one (`DEVICE_REMOVED` to the old ones). **Registration lock:** if the account has an account password and made a signed request in the last 7 days, the reset is refused with `423` (sign in with the account password instead, or wait until the account has gone 7 days unused). Only accounts with an account password record anything for this: the *day* of their last signed request (`accounts.lock_active_day`, written at most once a day, cleared with the password). `403` also when the account has a passkey or recovery key; `401` invalid session; `429` per-IP limit. |
 | `PUT /v1/accounts/me/email` | sig | `{accessToken}` → `204`. After the user confirms a new email with Supabase, re-keys the account's email token so recovery and opt-in email discovery follow the new address. The session must belong to the account's **linked** Supabase user (`403` otherwise) and its email must be confirmed (`401`). `409` if another account already uses that email. |
@@ -1058,7 +1085,8 @@ recovery are refused. Removing the account password, the last passkey or the
 recovery key is `409` while it is one of the methods.
 
 A sign-in that needs the step answers **`423`** `{error: "two-step
-verification required", twoStep: {ticket, method, methods[], recoveryKey}}`:
+verification required", twoStep: {ticket, method, methods[], recoveryKey,
+pinSalt?, pinLegacy?}}` (`pinSalt` when `pin` is one of the methods):
 `methods` lists every method on, `method` is the first (for older clients). The
 answer's fields say which one it is for. The ticket
 lasts 10 minutes and ends after 5 wrong answers; every answer also goes
@@ -1069,7 +1097,8 @@ email sign-in still pass a `pin` step inline when `pin` is the only method.
 | Method & path | Auth | Request → Response |
 |---|---|---|
 | `POST /v1/accounts/two-step/passkey-options` | none (ticket) | `{ticket}` → `200 {challenge, credentialIds[]}` for a `passkey` step. |
-| `POST /v1/accounts/two-step` | none (ticket) | `{ticket, password, code? \| accountPasswordKey? \| credentialId, clientDataJSON, authenticatorData, signature, userHandle}` → `200 {accountId, deviceId, username, mailboxId, created:false}`, replacing the account's devices. `401` wrong answer or expired ticket; `429` locked out. 60/IP/hour. |
+| `POST /v1/accounts/two-step/pin-evaluate` | none (ticket) | `{ticket, blinded}` → `200 {evaluated}`: the OPRF step of a `pin` answer, for a sign-in or step-up ticket that offers `pin`. `401` unknown ticket or no `pin`; `400` bad element; `429` past 30/account/hour or the per-IP limit. |
+| `POST /v1/accounts/two-step` | none (ticket) | `{ticket, password, code? \| accountPasswordKey2 + accountPasswordSalt (+ accountPasswordKey when pinLegacy)? \| credentialId, clientDataJSON, authenticatorData, signature, userHandle}` → `200 {accountId, deviceId, username, mailboxId, created:false}`, replacing the account's devices. `401` wrong answer or expired ticket; `429` locked out. 60/IP/hour. |
 | `POST /v1/accounts/me/totp/setup` | sig | → `200 {secret, uri}` (base32 secret and `otpauth://` URI for the authenticator). Nothing changes until it's confirmed (10 min). |
 | `POST /v1/accounts/me/totp/confirm` | sig | `{code}` → `204`: the authenticator is now on, alongside the other methods (replacing `recovery`). `401` wrong code; `409` set up again. |
 | `PUT /v1/accounts/me/two-step` | sig | `{method, enabled}` turns one method (`passkey`, `pin`, `recovery`; `totp` only off) on or off and keeps the others; turning `recovery` on replaces them, and turning another on drops `recovery`. Without `enabled` (older clients), `{method}` replaces them all (`""` off). → `204`. `409` the account lacks what the method needs. Turning `totp` off deletes its secret. 20 changes/account/hour. |
@@ -1097,8 +1126,8 @@ works instead. Clients also ask before changes only the devices know about
 
 | Method & path | Auth | Request → Response |
 |---|---|---|
-| `POST /v1/accounts/me/two-step/challenge` | sig | → `200 {ticket, method, methods[], challenge?, credentialIds?}` (`challenge` when a passkey is one of them), or `{method: ""}` when there's nothing to ask: no second step, or this device answered within the last 15 minutes. |
-| `POST /v1/accounts/me/two-step/verify` | sig | `{ticket, code? \| accountPasswordKey? \| credentialId, clientDataJSON, authenticatorData, signature, userHandle}` or `{recoveryAuthKey}` → `204`. `401` wrong answer or expired ticket; `429` locked out (shared with sign-in's per-account lockout). |
+| `POST /v1/accounts/me/two-step/challenge` | sig | → `200 {ticket, method, methods[], challenge?, credentialIds?, pinSalt?, pinLegacy?}` (`challenge` when a passkey is one of them, `pinSalt` when `pin` is), or `{method: ""}` when there's nothing to ask: no second step, or this device answered within the last 15 minutes. |
+| `POST /v1/accounts/me/two-step/verify` | sig | `{ticket, code? \| accountPasswordKey2 + accountPasswordSalt (+ accountPasswordKey when pinLegacy)? \| credentialId, clientDataJSON, authenticatorData, signature, userHandle}` or `{recoveryAuthKey}` → `204`. `401` wrong answer or expired ticket; `429` locked out (shared with sign-in's per-account lockout). |
 
 ## Relay Supporter (anonymous subscription credentials)
 

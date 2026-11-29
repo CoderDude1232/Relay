@@ -136,14 +136,41 @@ func (s *Server) writeTwoStepRequired(w http.ResponseWriter, accountID, methods 
 	if m, err := s.store.AccountSignInMethods(accountID); err == nil {
 		hasRecovery = m.RecoveryKey
 	}
+	twoStep := map[string]any{
+		"ticket": ticket, "method": list[0], "methods": list,
+		// The recovery key always works instead (POST /v1/accounts/recovery-key/signin).
+		"recoveryKey": hasRecovery,
+	}
+	if slices.Contains(list, store.TwoStepPIN) {
+		if !s.addPinSalt(w, twoStep, accountID) {
+			return
+		}
+	}
 	writeJSON(w, http.StatusLocked, map[string]any{
-		"error": "two-step verification required",
-		"twoStep": map[string]any{
-			"ticket": ticket, "method": list[0], "methods": list,
-			// The recovery key always works instead (POST /v1/accounts/recovery-key/signin).
-			"recoveryKey": hasRecovery,
-		},
+		"error":   "two-step verification required",
+		"twoStep": twoStep,
 	})
+}
+
+// addPinSalt adds what the client needs to derive the PIN's key: pinSalt, and
+// pinLegacy when it must also send the older shared-salt key (its stored hash
+// predates per-account salts; the answer upgrades it). Only in a challenge
+// for an account already identified (a verified sign-in, or a signed-in
+// device), so it reveals nothing about which accounts exist. false: an error
+// was written.
+func (s *Server) addPinSalt(w http.ResponseWriter, into map[string]any, accountID string) bool {
+	salt, legacy, ok, err := s.accountPasswordSalt(accountID)
+	if err != nil {
+		internalError(w, err)
+		return false
+	}
+	if ok {
+		into["pinSalt"] = salt
+		if legacy {
+			into["pinLegacy"] = true
+		}
+	}
+	return true
 }
 
 func (s *Server) refuseTwoStepInUse(w http.ResponseWriter, err error) bool {
@@ -447,16 +474,15 @@ func (s *Server) handleCompleteTwoStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Ticket             string `json:"ticket"`
-		Password           string `json:"password"`
-		Code               string `json:"code"`
-		AccountPassword    string `json:"accountPassword"`
-		AccountPasswordKey string `json:"accountPasswordKey"`
-		CredentialID       string `json:"credentialId"`
-		ClientDataJSON     string `json:"clientDataJSON"`
-		AuthenticatorData  string `json:"authenticatorData"`
-		Signature          string `json:"signature"`
-		UserHandle         string `json:"userHandle"`
+		Ticket   string `json:"ticket"`
+		Password string `json:"password"`
+		Code     string `json:"code"`
+		passwordFields
+		CredentialID      string `json:"credentialId"`
+		ClientDataJSON    string `json:"clientDataJSON"`
+		AuthenticatorData string `json:"authenticatorData"`
+		Signature         string `json:"signature"`
+		UserHandle        string `json:"userHandle"`
 	}
 	if err := decodeJSON(r, &req); err != nil || len(req.Password) < 8 || len(req.Password) > maxPasswordBytes {
 		httpError(w, http.StatusBadRequest, "ticket and password (8–1024 chars) required")
@@ -472,8 +498,7 @@ func (s *Server) handleCompleteTwoStep(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusTooManyRequests, "too many attempts; try again later")
 		return
 	}
-	passed, err := s.checkSecondStep(r, req.Ticket, t, req.Code,
-		req.AccountPasswordKey, req.AccountPassword,
+	passed, err := s.checkSecondStep(r, req.Ticket, t, req.Code, req.passwordFields,
 		[5]string{req.CredentialID, req.ClientDataJSON, req.AuthenticatorData, req.Signature, req.UserHandle})
 	if err != nil {
 		internalError(w, err)
@@ -497,7 +522,7 @@ func (s *Server) handleCompleteTwoStep(w http.ResponseWriter, r *http.Request) {
 
 // checkSecondStep verifies the answer, for whichever method it's for: one the
 // ticket offered that is still one of the account's.
-func (s *Server) checkSecondStep(_ *http.Request, ticketID string, t twoStepTicket, code, pinKey, pinLegacy string, assertion [5]string) (bool, error) {
+func (s *Server) checkSecondStep(_ *http.Request, ticketID string, t twoStepTicket, code string, pinFields passwordFields, assertion [5]string) (bool, error) {
 	ts, err := s.store.TwoStepFor(t.accountID)
 	if errors.Is(err, store.ErrAccountNotFound) {
 		return false, nil
@@ -508,7 +533,7 @@ func (s *Server) checkSecondStep(_ *http.Request, ticketID string, t twoStepTick
 	switch {
 	case code != "":
 		method = store.TwoStepTOTP
-	case pinKey != "" || pinLegacy != "":
+	case pinFields.present():
 		method = store.TwoStepPIN
 	}
 	if !ts.Has(method) || !slices.Contains(store.ParseTwoStepMethods(t.method), method) {
@@ -529,7 +554,7 @@ func (s *Server) checkSecondStep(_ *http.Request, ticketID string, t twoStepTick
 		}
 		return s.store.UseTOTPStep(t.accountID, step)
 	case store.TwoStepPIN:
-		pin, ok := accountPasswordFrom(pinKey, pinLegacy, false)
+		pin, ok := accountPasswordFrom(pinFields, false)
 		if !ok || pin.Empty() {
 			return false, nil
 		}

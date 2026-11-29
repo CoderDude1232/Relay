@@ -106,6 +106,11 @@ func (s *Server) handleStepUpChallenge(w http.ResponseWriter, r *http.Request, d
 		return
 	}
 	resp := map[string]any{"ticket": ticket, "method": ts.Method, "methods": ts.Methods}
+	if ts.Has(store.TwoStepPIN) {
+		if !s.addPinSalt(w, resp, dev.AccountID) {
+			return
+		}
+	}
 	if ts.Has(store.TwoStepPasskey) && s.webauthn != nil {
 		user, err := s.accountPasskeyUser(dev.AccountID)
 		if err != nil {
@@ -138,16 +143,15 @@ func (s *Server) handleStepUpChallenge(w http.ResponseWriter, r *http.Request, d
 // changes for the next 15 minutes. 401 wrong answer; 429 locked out.
 func (s *Server) handleStepUpVerify(w http.ResponseWriter, r *http.Request, dev *store.Device) {
 	var req struct {
-		Ticket             string `json:"ticket"`
-		Code               string `json:"code"`
-		AccountPasswordKey string `json:"accountPasswordKey"`
-		AccountPassword    string `json:"accountPassword"`
-		CredentialID       string `json:"credentialId"`
-		ClientDataJSON     string `json:"clientDataJSON"`
-		AuthenticatorData  string `json:"authenticatorData"`
-		Signature          string `json:"signature"`
-		UserHandle         string `json:"userHandle"`
-		RecoveryAuthKey    string `json:"recoveryAuthKey"`
+		Ticket string `json:"ticket"`
+		Code   string `json:"code"`
+		passwordFields
+		CredentialID      string `json:"credentialId"`
+		ClientDataJSON    string `json:"clientDataJSON"`
+		AuthenticatorData string `json:"authenticatorData"`
+		Signature         string `json:"signature"`
+		UserHandle        string `json:"userHandle"`
+		RecoveryAuthKey   string `json:"recoveryAuthKey"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		httpError(w, http.StatusBadRequest, "ticket required")
@@ -177,7 +181,7 @@ func (s *Server) handleStepUpVerify(w http.ResponseWriter, r *http.Request, dev 
 			return
 		}
 		var err error
-		passed, err = s.checkSecondStep(r, req.Ticket, t, req.Code, req.AccountPasswordKey, req.AccountPassword,
+		passed, err = s.checkSecondStep(r, req.Ticket, t, req.Code, req.passwordFields,
 			[5]string{req.CredentialID, req.ClientDataJSON, req.AuthenticatorData, req.Signature, req.UserHandle})
 		if err != nil {
 			internalError(w, err)

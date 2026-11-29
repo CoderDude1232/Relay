@@ -313,6 +313,22 @@ func (s *Store) CheckAccountPassword(accountID string, p AccountPassword) (bool,
 	return true, nil
 }
 
+// AccountPasswordSalt reports the salt stored with the account's password.
+// has is false when there's no password; legacy is true when the stored hash
+// predates per-account salts (salt is then nil, and the caller supplies one).
+func (s *Store) AccountPasswordSalt(accountID string) (salt []byte, legacy, has bool, err error) {
+	var hash []byte
+	err = s.db.QueryRow(context.Background(),
+		`SELECT account_password_hash FROM accounts WHERE id = $1`, accountID).Scan(&hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, false, nil
+	} else if err != nil || len(hash) == 0 {
+		return nil, false, false, err
+	}
+	salt, legacy = PasswordSalt(hash)
+	return salt, legacy, true, nil
+}
+
 // ClearAccountPassword removes the account password. ErrTwoStepInUse while
 // it is a two-step method.
 func (s *Store) ClearAccountPassword(accountID string) error {

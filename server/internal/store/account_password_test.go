@@ -1,6 +1,8 @@
 package store
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -45,5 +47,61 @@ func TestAccountPasswordKeysAndUpgrade(t *testing.T) {
 	// Older clients still work against a raw hash.
 	if ok, up, _ := LegacyPassword("old-password").verify(legacy); !ok || up != nil {
 		t.Fatal("older client rejected")
+	}
+}
+
+func testKey(c byte) string { return strings.Repeat(string(c), 43) }
+
+func TestSaltedPasswordRoundTrip(t *testing.T) {
+	salt := bytes.Repeat([]byte{7}, AccountPasswordSaltBytes)
+	stored, err := AccountPassword{Key2: testKey('a'), Salt: salt}.hash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, legacy := PasswordSalt(stored); legacy || !bytes.Equal(got, salt) {
+		t.Fatalf("PasswordSalt = %x, legacy %v", got, legacy)
+	}
+	if ok, up, _ := (AccountPassword{Key2: testKey('a'), Salt: salt}).verify(stored); !ok || up != nil {
+		t.Fatalf("right key: ok %v, upgraded %v", ok, up != nil)
+	}
+	if ok, _, _ := (AccountPassword{Key2: testKey('b'), Salt: salt}).verify(stored); ok {
+		t.Fatal("wrong key accepted")
+	}
+	// The older shared-salt key alone never opens a salted hash.
+	if ok, _, _ := (AccountPassword{Key: testKey('a')}).verify(stored); ok {
+		t.Fatal("older key accepted for a salted hash")
+	}
+}
+
+// An older hash upgrades on the first correct answer that also carries the
+// salted key, and only then.
+func TestOlderPasswordUpgradesToSalted(t *testing.T) {
+	stored, err := AccountPassword{Key: testKey('a')}.hash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, legacy := PasswordSalt(stored); !legacy {
+		t.Fatal("older hash not reported as legacy")
+	}
+	salt := bytes.Repeat([]byte{9}, AccountPasswordSaltBytes)
+	if ok, up, _ := (AccountPassword{Key: testKey('x'), Key2: testKey('c'), Salt: salt}).verify(stored); ok || up != nil {
+		t.Fatal("wrong older key accepted or upgraded")
+	}
+	ok, up, err := AccountPassword{Key: testKey('a'), Key2: testKey('c'), Salt: salt}.verify(stored)
+	if err != nil || !ok || up == nil {
+		t.Fatalf("upgrade: ok %v upgraded %v err %v", ok, up != nil, err)
+	}
+	if got, legacy := PasswordSalt(up); legacy || !bytes.Equal(got, salt) {
+		t.Fatal("upgraded hash doesn't carry the salt")
+	}
+	if ok, _, _ := (AccountPassword{Key2: testKey('c'), Salt: salt}).verify(up); !ok {
+		t.Fatal("salted key rejected after upgrade")
+	}
+	if ok, _, _ := (AccountPassword{Key: testKey('a')}).verify(up); ok {
+		t.Fatal("older key still accepted after upgrade")
+	}
+	// Without the salted key the check passes but nothing is upgraded.
+	if ok, up, _ := (AccountPassword{Key: testKey('a')}).verify(stored); !ok || up != nil {
+		t.Fatal("older key alone should pass without upgrading")
 	}
 }

@@ -232,7 +232,10 @@ struct StepUpSheet: View {
                     try await api.verifyStepUp(ticket: challenge.ticket, answer: .code(answer))
                 case .pin:
                     let entered = answer
-                    try await AccountPasswordKey.checking(entered) { proof in
+                    try await AccountPasswordKey.checking(
+                        entered, salt: challenge.pinSalt, legacy: challenge.pinLegacy,
+                        evaluate: { try await api.evaluateTwoStepPin(ticket: challenge.ticket, blinded: $0) }
+                    ) { proof in
                         try await api.verifyStepUp(ticket: challenge.ticket, answer: .pin(proof))
                     }
                 case .passkey:

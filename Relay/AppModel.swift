@@ -532,12 +532,13 @@ final class AppModel {
         let outcome: OAuthProvisionOutcome
         do {
             if let accountPassword, !accountPassword.isEmpty {
-                outcome = try await AccountPasswordKey.checking(accountPassword) { proof in
-                    try await api.provisionOAuth(
-                        accessToken: accessToken, username: username,
-                        devicePassword: password, accountPassword: proof
-                    )
-                }
+                // Only a development relay asks inline; production asks
+                // through a two-step challenge, which carries the salt.
+                let proof = try await AccountPasswordKey.proof(for: accountPassword)
+                outcome = try await api.provisionOAuth(
+                    accessToken: accessToken, username: username,
+                    devicePassword: password, accountPassword: proof
+                )
             } else {
                 outcome = try await api.provisionOAuth(
                     accessToken: accessToken, username: username, devicePassword: password
@@ -769,7 +770,10 @@ final class AppModel {
             case .code(let code):
                 signedIn = try await api.completeTwoStep(ticket: ticket, answer: .code(code), devicePassword: password)
             case .pin(let pin):
-                signedIn = try await AccountPasswordKey.checking(pin) { proof in
+                signedIn = try await AccountPasswordKey.checking(
+                    pin, salt: needed.challenge.pinSalt, legacy: needed.challenge.pinLegacy,
+                    evaluate: { try await api.evaluateTwoStepPin(ticket: ticket, blinded: $0) }
+                ) { proof in
                     try await api.completeTwoStep(ticket: ticket, answer: .pin(proof), devicePassword: password)
                 }
             case .passkey:

@@ -456,11 +456,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/accounts/me/two-step/verify", s.auth(s.handleStepUpVerify))
 	mux.HandleFunc("POST /v1/accounts/two-step/passkey-options", s.handleTwoStepPasskeyOptions) // unauthenticated: the ticket is the capability
 	mux.HandleFunc("POST /v1/accounts/two-step", s.handleCompleteTwoStep)                       // unauthenticated: the ticket is the capability
-	mux.HandleFunc("POST /v1/app-attest/challenge", s.handleAppAttestChallenge)                 // unauthenticated, per-IP limited
-	mux.HandleFunc("POST /v1/app-attest/keys", s.handleAppAttestKey)                            // unauthenticated, per-IP limited
-	mux.HandleFunc("POST /v1/phone/start", s.handlePhoneSignInStart)                            // unauthenticated, App Attest + limits
-	mux.HandleFunc("POST /v1/phone/signin", s.handlePhoneSignIn)                                // unauthenticated, per-number/IP limited
-	mux.HandleFunc("POST /v1/phone/signup", s.handlePhoneSignup)                                // unauthenticated: the signup ticket is the capability
+	mux.HandleFunc("POST /v1/accounts/two-step/pin-evaluate", s.handleTwoStepPinEvaluate)       // unauthenticated: the ticket is the capability
+	mux.HandleFunc("POST /v1/accounts/me/account-password/evaluate", s.auth(s.handleAccountPasswordEvaluate))
+	mux.HandleFunc("POST /v1/app-attest/challenge", s.handleAppAttestChallenge) // unauthenticated, per-IP limited
+	mux.HandleFunc("POST /v1/app-attest/keys", s.handleAppAttestKey)            // unauthenticated, per-IP limited
+	mux.HandleFunc("POST /v1/phone/start", s.handlePhoneSignInStart)            // unauthenticated, App Attest + limits
+	mux.HandleFunc("POST /v1/phone/signin", s.handlePhoneSignIn)                // unauthenticated, per-number/IP limited
+	mux.HandleFunc("POST /v1/phone/signup", s.handlePhoneSignup)                // unauthenticated: the signup ticket is the capability
 	mux.HandleFunc("POST /v1/accounts/me/nuke", s.auth(s.handleNuke))
 	mux.HandleFunc("DELETE /v1/accounts/me", s.auth(s.stepUp(s.handleDeleteAccount)))
 	mux.HandleFunc("POST /v1/reports", s.auth(s.handleCreateReport))
@@ -638,9 +640,8 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		// client-supplied email is never accepted, since it would let anyone
 		// pre-claim someone else's address for later recovery or OAuth adoption.
 		SupabaseAccessToken string `json:"supabaseAccessToken"`
-		AccountPassword     string `json:"accountPassword"`    // raw (older clients)
-		AccountPasswordKey  string `json:"accountPasswordKey"` // derived on the device
-		Email               string `json:"email"`              // rejected; see above
+		passwordFields
+		Email string `json:"email"` // rejected; see above
 	}
 	if err := decodeJSON(r, &req); err != nil ||
 		!validUsername.MatchString(req.Username) ||
@@ -652,7 +653,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "email is not accepted; pass supabaseAccessToken to link a verified email")
 		return
 	}
-	accountPassword, ok := accountPasswordFrom(req.AccountPasswordKey, req.AccountPassword, true)
+	accountPassword, ok := accountPasswordFrom(req.passwordFields, true)
 	if !ok {
 		httpError(w, http.StatusBadRequest, "accountPassword must be 8–1024 chars")
 		return
@@ -717,11 +718,10 @@ func (s *Server) handleOAuthAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		AccessToken        string `json:"accessToken"`
-		Username           string `json:"username"`
-		Password           string `json:"password"`
-		AccountPassword    string `json:"accountPassword"`
-		AccountPasswordKey string `json:"accountPasswordKey"`
+		AccessToken string `json:"accessToken"`
+		Username    string `json:"username"`
+		Password    string `json:"password"`
+		passwordFields
 	}
 	if err := decodeJSON(r, &req); err != nil || req.AccessToken == "" ||
 		len(req.Password) < 8 || len(req.Password) > maxPasswordBytes {
@@ -732,7 +732,7 @@ func (s *Server) handleOAuthAccount(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "username must be 1–64 alphanumeric/._- characters")
 		return
 	}
-	accountPassword, ok := accountPasswordFrom(req.AccountPasswordKey, req.AccountPassword, false)
+	accountPassword, ok := accountPasswordFrom(req.passwordFields, false)
 	if !ok {
 		httpError(w, http.StatusBadRequest, "accountPassword must be 8–1024 chars")
 		return
@@ -1389,14 +1389,13 @@ func (s *Server) handlePasswordReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		AccessToken        string `json:"accessToken"`
-		AccountPassword    string `json:"accountPassword"`
-		AccountPasswordKey string `json:"accountPasswordKey"`
-		Password           string `json:"password"`
+		AccessToken string `json:"accessToken"`
+		passwordFields
+		Password string `json:"password"`
 	}
 	newPassword, ok := store.AccountPassword{}, false
 	if err := decodeJSON(r, &req); err == nil {
-		newPassword, ok = accountPasswordFrom(req.AccountPasswordKey, req.AccountPassword, true)
+		newPassword, ok = accountPasswordFrom(req.passwordFields, true)
 	}
 	if !ok || newPassword.Empty() || req.AccessToken == "" ||
 		len(req.Password) < 8 || len(req.Password) > maxPasswordBytes {
@@ -1542,13 +1541,12 @@ func (s *Server) handleRecoverAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Email              string `json:"email"`
-		AccountPassword    string `json:"accountPassword"`
-		AccountPasswordKey string `json:"accountPasswordKey"`
+		Email string `json:"email"`
+		passwordFields
 	}
 	presented, ok := store.AccountPassword{}, false
 	if err := decodeJSON(r, &req); err == nil {
-		presented, ok = accountPasswordFrom(req.AccountPasswordKey, req.AccountPassword, false)
+		presented, ok = accountPasswordFrom(req.passwordFields, false)
 	}
 	if !ok || req.Email == "" || presented.Empty() {
 		httpError(w, http.StatusBadRequest, "email and accountPassword required")
@@ -1649,22 +1647,87 @@ var accountPasswordLimiter = newTokenBucketLimiter(10, time.Hour)
 
 const errAccountPasswordUpgrade = "account password upgrade required"
 
-// accountPasswordFrom reads the account password a client sent: the key it
-// derived on the device, and/or the raw password (older clients; or, next to
-// the key, the one-time upgrade of an account stored before keys). A new
+// passwordFields are the account password fields a request may carry. The
+// password itself never comes: accountPasswordKey2 is derived under the
+// account's own accountPasswordSalt (base64url, 16 bytes; from the client for
+// a new password, else from the two-step or step-up challenge), and
+// accountPasswordKey is the older shared-salt derivation, sent only while the
+// account's stored hash is still of it (the challenge says so). The raw
+// accountPassword is from much older clients.
+type passwordFields struct {
+	AccountPassword     string `json:"accountPassword"`
+	AccountPasswordKey  string `json:"accountPasswordKey"`
+	AccountPasswordKey2 string `json:"accountPasswordKey2"`
+	AccountPasswordSalt string `json:"accountPasswordSalt"`
+}
+
+func (f passwordFields) present() bool {
+	return f.AccountPassword != "" || f.AccountPasswordKey != "" || f.AccountPasswordKey2 != ""
+}
+
+// accountPasswordFrom reads the account password a client sent. A new
 // password (setting=true) must be 8+ characters when raw. ok is false for
-// malformed input; both empty is ok (no password).
-func accountPasswordFrom(key, legacy string, setting bool) (store.AccountPassword, bool) {
-	if len(key) > 128 || len(legacy) > maxPasswordBytes {
+// malformed input (a salted key without its 16-byte salt, say); all empty is
+// ok (no password).
+func accountPasswordFrom(f passwordFields, setting bool) (store.AccountPassword, bool) {
+	key, key2, legacy := f.AccountPasswordKey, f.AccountPasswordKey2, f.AccountPassword
+	if len(key) > 128 || len(key2) > 128 || len(legacy) > maxPasswordBytes {
 		return store.AccountPassword{}, false
 	}
-	if key != "" && len(key) < 32 {
+	if (key != "" && len(key) < 32) || (key2 != "" && len(key2) < 32) {
 		return store.AccountPassword{}, false
 	}
-	if setting && key == "" && legacy != "" && len(legacy) < 8 {
+	var salt []byte
+	if key2 != "" {
+		var err error
+		salt, err = base64.RawURLEncoding.DecodeString(f.AccountPasswordSalt)
+		if err != nil || len(salt) != store.AccountPasswordSaltBytes {
+			return store.AccountPassword{}, false
+		}
+	}
+	if setting && key == "" && key2 == "" && legacy != "" && len(legacy) < 8 {
 		return store.AccountPassword{}, false
 	}
-	return store.AccountPassword{Key: key, Legacy: legacy}, true
+	return store.AccountPassword{Key: key, Key2: key2, Salt: salt, Legacy: legacy}, true
+}
+
+// accountPasswordSalt is what a client derives the account's password key
+// under: the salt stored with its password, or, for a password stored before
+// per-account salts, one derived from a relay secret and the account id (the
+// same every time, and stored by the upgrade on the next correct answer).
+// legacy tells the client to send the older key too. ok is false when the
+// account has no password.
+func (s *Server) accountPasswordSalt(accountID string) (salt string, legacy, ok bool, err error) {
+	stored, legacy, has, err := s.store.AccountPasswordSalt(accountID)
+	if err != nil || !has {
+		return "", false, false, err
+	}
+	if stored == nil {
+		m := hmac.New(sha256.New, s.passwordSaltKey())
+		m.Write([]byte("relay-account-password-salt-v2|" + accountID))
+		stored = m.Sum(nil)[:store.AccountPasswordSaltBytes]
+	}
+	return base64.RawURLEncoding.EncodeToString(stored), legacy, true, nil
+}
+
+var (
+	processSaltKeyOnce sync.Once
+	processSaltKey     []byte
+)
+
+// passwordSaltKey keys the salts handed out for older passwords: derived from
+// the OPRF key, so it stays the same across restarts, or (relays without
+// one) random per process, which only means an upgrade that spans a restart
+// is asked for again.
+func (s *Server) passwordSaltKey() []byte {
+	if s.oprf != nil {
+		return s.oprf.DeriveKey("account-password-salt")
+	}
+	processSaltKeyOnce.Do(func() {
+		processSaltKey = make([]byte, 32)
+		_, _ = rand.Read(processSaltKey)
+	})
+	return processSaltKey
 }
 
 // handleSetAccountPassword sets or changes the account password, which guards
@@ -1675,12 +1738,11 @@ func (s *Server) handleSetAccountPassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req struct {
-		AccountPassword    string `json:"accountPassword"`
-		AccountPasswordKey string `json:"accountPasswordKey"`
+		passwordFields
 	}
 	newPassword, ok := store.AccountPassword{}, false
 	if err := decodeJSON(r, &req); err == nil {
-		newPassword, ok = accountPasswordFrom(req.AccountPasswordKey, req.AccountPassword, true)
+		newPassword, ok = accountPasswordFrom(req.passwordFields, true)
 	}
 	if !ok || newPassword.Empty() {
 		httpError(w, http.StatusBadRequest, "accountPassword (8–1024 chars) required")

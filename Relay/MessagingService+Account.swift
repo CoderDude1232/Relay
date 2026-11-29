@@ -25,7 +25,10 @@ extension MessagingService {
     /// it the second step. It also unlocks the backup on a new device.
     func setPIN(_ pin: String) async throws {
         try await confirmOwner("Confirm it's you to set your PIN.")
-        try await apiClient.setAccountPassword(AccountPasswordKey.proof(for: pin))
+        let api = apiClient
+        try await api.setAccountPassword(AccountPasswordKey.newProof(for: pin) { blinded in
+            try await api.evaluateAccountPassword(blinded: blinded)
+        })
         UserDefaults.standard.set(true, forKey: Self.hasAccountPasswordKey)
         try await apiClient.setTwoStep(.pin, enabled: true)
         // Pick up the latest list and passkey slots, then rewrap the password slot.
