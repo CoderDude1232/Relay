@@ -17,6 +17,7 @@
 
 import CryptoCore
 import Foundation
+import OSLog
 import Security
 
 /// One resolved blinded-directory match.
@@ -1288,14 +1289,16 @@ public struct RelayAPIClient: Sendable {
 
     /// Sends a request for the relay through the encrypted tunnel
     /// (RelayTunnel), so Cloudflare sees neither its path nor its headers. Only
-    /// bodies over RelayTunnel.maxBody, and responses relayd says are too large
-    /// to carry, go direct.
+    /// an anonymous attachment upload or download too big for the tunnel (a
+    /// body over RelayTunnel.maxBody, or a response relayd says is too large)
+    /// goes direct; anything else that big fails rather than leave the tunnel,
+    /// since its path and headers would name the account.
     private func fetch(_ request: URLRequest, on session: URLSession) async throws -> (Data, URLResponse) {
         guard let url = request.url, let primary = baseURL.host(), url.host() == primary else {
             return try await session.data(for: request)
         }
         guard (request.httpBody?.count ?? 0) <= RelayTunnel.maxBody else {
-            return try await route(request, on: session, primary: primary)
+            return try await sendDirect(request, on: session, primary: primary)
         }
         let (message, pending) = try RelayTunnel.seal(request)
         var outer = URLRequest(url: baseURL.appending(path: "v1/t"), timeoutInterval: request.timeoutInterval)
@@ -1309,11 +1312,40 @@ public struct RelayAPIClient: Sendable {
         }
         let inner: RelayTunnel.Response
         do { inner = try pending.open(data) } catch { throw RelayAPIError.malformedResponse }
-        if inner.tooLarge { return try await route(request, on: session, primary: primary) }
+        if inner.tooLarge { return try await sendDirect(request, on: session, primary: primary) }
         guard let answer = HTTPURLResponse(url: url, statusCode: inner.status, httpVersion: nil,
                                            headerFields: inner.headers)
         else { throw RelayAPIError.malformedResponse }
         return (inner.body, answer)
+    }
+
+    /// Sends a request too big for the tunnel straight to the relay, if it may
+    /// go that way at all (see `mayBypassTunnel`).
+    private func sendDirect(_ request: URLRequest, on session: URLSession, primary: String) async throws -> (Data, URLResponse) {
+        guard Self.mayBypassTunnel(request) else {
+            Self.tunnelLog.error("a request too large for the tunnel was refused instead of sent directly")
+            throw RelayAPIError.http(status: 413, message: "too large to send privately")
+        }
+        Self.tunnelLog.info("attachment \(request.httpMethod == "PUT" ? "upload" : "download", privacy: .public) sent directly (too large for the tunnel)")
+        return try await route(request, on: session, primary: primary)
+    }
+
+    private static let tunnelLog = Logger(subsystem: "app.relaymsg", category: "tunnel")
+
+    /// Only an anonymous attachment upload or download may skip the tunnel:
+    /// `PUT`/`GET /v1/attachments/{id}` with no Authorization header. Its path
+    /// names only a random id; anything signed would show Cloudflare the
+    /// account and device.
+    static func mayBypassTunnel(_ request: URLRequest) -> Bool {
+        guard let method = request.httpMethod, method == "PUT" || method == "GET",
+              request.value(forHTTPHeaderField: "Authorization") == nil,
+              let components = request.url?.pathComponents
+        else { return false }
+        // ["/", "v1", "attachments", "<id>"], allowing for a base URL path.
+        guard components.count >= 4, components.suffix(3).dropLast().elementsEqual(["v1", "attachments"]),
+              let id = components.last, !id.isEmpty, id != "attachments"
+        else { return false }
+        return true
     }
 
     /// Sends to the relay's current address (the main one or a backup; see

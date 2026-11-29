@@ -222,3 +222,27 @@ private extension Data {
         self.init(bytes)
     }
 }
+
+struct TunnelBypassTests {
+    private func request(_ method: String, _ path: String, signed: Bool = false) -> URLRequest {
+        var r = URLRequest(url: URL(string: "https://api.example.test/\(path)")!)
+        r.httpMethod = method
+        if signed { r.setValue("Relay-Sig a.1:sig", forHTTPHeaderField: "Authorization") }
+        return r
+    }
+
+    @Test func onlyAnonymousAttachmentTransfersGoDirect() {
+        #expect(RelayAPIClient.mayBypassTunnel(request("PUT", "v1/attachments/abc123")))
+        #expect(RelayAPIClient.mayBypassTunnel(request("GET", "v1/attachments/abc123")))
+    }
+
+    @Test func everythingElseStaysInTheTunnel() {
+        #expect(!RelayAPIClient.mayBypassTunnel(request("PUT", "v1/attachments/abc123", signed: true)))
+        #expect(!RelayAPIClient.mayBypassTunnel(request("POST", "v1/attachments")))
+        #expect(!RelayAPIClient.mayBypassTunnel(request("DELETE", "v1/attachments/abc123")))
+        #expect(!RelayAPIClient.mayBypassTunnel(request("PUT", "v1/history/3", signed: true)))
+        #expect(!RelayAPIClient.mayBypassTunnel(request("GET", "v1/queue", signed: true)))
+        #expect(!RelayAPIClient.mayBypassTunnel(request("PUT", "v1/accounts/me/storage", signed: true)))
+        #expect(!RelayAPIClient.mayBypassTunnel(request("GET", "v1/attachments/abc/extra")))
+    }
+}

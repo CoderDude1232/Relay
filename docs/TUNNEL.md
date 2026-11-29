@@ -46,7 +46,15 @@ the next of 256 B, 512 B, … 64 KiB, then to a multiple of 64 KiB.
 **Size.** Bodies up to 8 MiB go through the tunnel. A larger upload goes direct,
 and a response over 8 MiB comes back as an inner `413` with
 `x-relay-tunnel: too-large`, after which the app fetches it directly. Only large
-attachments (photos and files over 8 MiB) hit this.
+attachments (photos and files over 8 MiB) hit this, and the app enforces it:
+it sends directly only an unsigned `PUT` or `GET /v1/attachments/{id}`, whose
+path names nothing but the attachment's random id
+(`RelayAPIClient.mayBypassTunnel`). Any other request that's too large fails
+with `413` rather than leave the tunnel, since its path and signature headers
+would show Cloudflare the account and device. Each direct send is logged
+(upload or download, never the id) under the `tunnel` category. Everything else
+fits well inside the limit: history segments are at most 2 MiB, the chat list
+512 KiB and a page of `GET /v1/queue` about 5.5 MiB.
 
 ## WebSocket: `GET /v1/t/ws`
 
