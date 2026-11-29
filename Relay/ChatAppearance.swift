@@ -337,11 +337,13 @@ extension Color {
 /// side-by-side iPad columns show one continuous picture, not two crops.
 struct WindowAnchoredImage: View {
     let image: UIImage
+    /// The size of the window this view is in (not just any window).
+    @State private var windowSize: CGSize?
 
     var body: some View {
         GeometryReader { geo in
             let frame = geo.frame(in: .global)
-            let size = Self.windowSize ?? geo.size
+            let size = windowSize ?? geo.size
             Image(uiImage: image)
                 .resizable()
                 .scaledToFill()
@@ -350,13 +352,46 @@ struct WindowAnchoredImage: View {
                 .offset(x: -frame.minX, y: -frame.minY)
         }
         .clipped()
+        .background(WindowSizeReader { windowSize = $0 })
+    }
+}
+
+/// Reports the size of the window it's in, again whenever it's laid out, so
+/// it follows rotation, folding and window resizing.
+private struct WindowSizeReader: UIViewRepresentable {
+    let onChange: (CGSize) -> Void
+
+    func makeUIView(context: Context) -> ReaderView {
+        let view = ReaderView()
+        view.isUserInteractionEnabled = false
+        view.onChange = onChange
+        return view
     }
 
-    /// Read when laid out, so it follows rotation and window resizing.
-    private static var windowSize: CGSize? {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive }?
-            .keyWindow?.bounds.size
+    func updateUIView(_ view: ReaderView, context: Context) {
+        view.onChange = onChange
+    }
+
+    final class ReaderView: UIView {
+        var onChange: ((CGSize) -> Void)?
+        private var reported: CGSize?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            report()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            report()
+        }
+
+        private func report() {
+            guard let size = window?.bounds.size, size != reported else { return }
+            reported = size
+            let onChange = onChange
+            // Not during a SwiftUI update.
+            DispatchQueue.main.async { onChange?(size) }
+        }
     }
 }

@@ -63,6 +63,8 @@ struct ChatView: View {
     /// measured above already includes it, and the scroll view also stops
     /// above the keyboard, so it's taken back out of the content margin.
     @State private var keyboardOverlap: CGFloat = 0
+    /// This view's bottom edge in window coordinates, for keyboard overlap.
+    @State private var viewBottom: CGFloat = 0
     private var composerRoom: CGFloat { max(0, underComposer - keyboardOverlap) }
     @State private var confirmingBulkDelete = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -569,11 +571,11 @@ struct ChatView: View {
         .ignoresSafeArea(.container, edges: .bottom)
         // How far it runs under the composer: the bottom inset it now ignores.
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { underComposer = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { viewBottom = $0 }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-            let screenHeight = UIScreen.main.bounds.height
             // Docked keyboards only; a floating one covers nothing at the bottom.
-            keyboardOverlap = frame.maxY >= screenHeight - 1 ? max(0, screenHeight - frame.minY) : 0
+            keyboardOverlap = frame.maxY >= viewBottom - 1 ? max(0, viewBottom - frame.minY) : 0
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardOverlap = 0
@@ -4106,11 +4108,13 @@ private enum MessageMenuOverlay {
 
     static func show(from source: UIView, isOutgoing: Bool, reactions: [String], current: String?,
                      actions: [MessageActionSpec], onReact: @escaping (String) -> Void) {
-        guard window == nil, let scene = source.window?.windowScene,
+        guard window == nil, let sourceWindow = source.window, let scene = sourceWindow.windowScene,
               let snapshot = source.snapshotView(afterScreenUpdates: false) else { return }
         self.source = source
-        let bounds = scene.screen.bounds
-        let insets = source.window?.safeAreaInsets ?? .zero
+        // The overlay covers the message's window, which can be smaller than
+        // the screen (iPad split view, Stage Manager).
+        let bounds = sourceWindow.bounds
+        let insets = sourceWindow.safeAreaInsets
         let srcFrame = source.convert(source.bounds, to: nil)
 
         let w = UIWindow(windowScene: scene)
@@ -4135,7 +4139,7 @@ private enum MessageMenuOverlay {
             dismiss()
         })
         bar.view.backgroundColor = .clear
-        let barSize = bar.sizeThatFits(in: CGSize(width: bounds.width - 24, height: 80))
+        let barSize = bar.sizeThatFits(in: CGSize(width: bounds.width - insets.left - insets.right - 24, height: 80))
 
         let menu = UIHostingController(rootView: MessageActionMenu(actions: actions) { action in
             dismiss { action.action() }
@@ -4148,7 +4152,7 @@ private enum MessageMenuOverlay {
         // window) counts as the bottom of the screen.
         let gap: CGFloat = 8
         let top = insets.top + 8
-        let keyboardTop = KeyboardTracker.shared.visibleTop ?? bounds.height
+        let keyboardTop = KeyboardTracker.shared.visibleTop(in: sourceWindow) ?? bounds.height
         let bottom = min(bounds.height - insets.bottom, keyboardTop) - 8
         let room = bottom - top - barSize.height - menuSize.height - gap * 2
         let bubbleHeight = min(srcFrame.height, max(80, room))
@@ -4170,7 +4174,7 @@ private enum MessageMenuOverlay {
         let bubbleFrame = CGRect(x: srcFrame.minX, y: bubbleY, width: srcFrame.width, height: bubbleHeight)
         func alignedX(_ width: CGFloat) -> CGFloat {
             let x = isOutgoing ? bubbleFrame.maxX - width : bubbleFrame.minX
-            return max(12, min(x, bounds.width - width - 12))
+            return max(insets.left + 12, min(x, bounds.width - insets.right - width - 12))
         }
         let barFrame = CGRect(x: alignedX(barSize.width), y: bubbleFrame.minY - gap - barSize.height,
                               width: barSize.width, height: barSize.height)
@@ -4236,6 +4240,12 @@ private enum MessageMenuOverlay {
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             becomeFirstResponder()
+        }
+        // Laid out once for the window's size: a resize (rotation, a fold,
+        // split view) closes it rather than leaving it misplaced.
+        override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
+            super.viewWillTransition(to: size, with: coordinator)
+            MessageMenuOverlay.dismiss()
         }
         @objc private func escape() { MessageMenuOverlay.dismiss() }
     }
@@ -4316,27 +4326,33 @@ private struct MessageActionMenu: View {
     }
 }
 
-/// Where the keyboard's top edge is while it's on screen, for laying out
-/// overlays above it.
+/// The keyboard's frame while it's showing, for laying out overlays above it.
 final class KeyboardTracker {
     static let shared = KeyboardTracker()
-    private(set) var visibleTop: CGFloat?
+    /// In screen coordinates, as the notification reports it.
+    private var frame: CGRect?
     private var observers: [NSObjectProtocol] = []
+
+    /// The keyboard's top edge in `window`'s coordinates, or nil when it's
+    /// hidden, off this window, or floating (covering nothing at the bottom).
+    @MainActor
+    func visibleTop(in window: UIWindow) -> CGFloat? {
+        guard let frame, let screen = window.windowScene?.screen else { return nil }
+        let local = window.convert(frame, from: screen.coordinateSpace)
+        let height = window.bounds.height
+        return local.minY < height && local.maxY >= height - 1 ? local.minY : nil
+    }
 
     private init() {
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification,
                                             object: nil, queue: .main) { [weak self] note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-            MainActor.assumeIsolated {
-                let screenHeight = UIScreen.main.bounds.height
-                // Off screen, or a floating/undocked keyboard that doesn't cover the bottom.
-                self?.visibleTop = frame.minY < screenHeight && frame.maxY >= screenHeight - 1 ? frame.minY : nil
-            }
+            MainActor.assumeIsolated { self?.frame = frame }
         })
         observers.append(center.addObserver(forName: UIResponder.keyboardWillHideNotification,
                                             object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.visibleTop = nil }
+            MainActor.assumeIsolated { self?.frame = nil }
         })
     }
 }
