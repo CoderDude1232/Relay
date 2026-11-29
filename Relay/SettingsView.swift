@@ -762,7 +762,7 @@ private struct DataStorageSettingsView: View {
                     EmptyView()
                 } else if service.keepsChatListWithAccount {
                     SettingsToggleRow(systemName: "clock.arrow.circlepath", color: .blue, title: "Message Backup",
-                                      info: "Keeps an encrypted copy of your messages with your account, so they come back on a new phone. Only your password, passkey or recovery key can unlock it. Relay can't read it. Relay Supporters also back up photos and files. Disappearing and view-once messages, message requests and hidden chats are left out. Turning this off deletes the copy and stops backups on all your devices.",
+                                      info: "Keeps an encrypted copy of your messages with your account, so they come back on a new phone. Your password, passkey or recovery key can unlock it, and so can your iCloud Keychain unless you turn that off below. Relay can't read it. Relay Supporters also back up photos and files. Disappearing and view-once messages, message requests and hidden chats are left out. Turning this off deletes the copy and stops backups on all your devices.",
                                       isOn: Binding(get: { historyBackup }, set: { enabled in
                                           historyBackup = enabled
                                           Task { await service.setHistoryBackupEnabled(enabled) }
@@ -775,6 +775,7 @@ private struct DataStorageSettingsView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
+                    BackupUnlockRows(service: service)
                 } else {
                     HStack(spacing: 14) {
                         SettingsIcon(systemName: "clock.arrow.circlepath", color: .blue)
@@ -826,6 +827,63 @@ private struct DataStorageSettingsView: View {
 }
 
 /// Last backup, progress while one runs, the last error, and Back Up Now.
+/// Which ways in can unlock the backup, and the iCloud Keychain switch.
+private struct BackupUnlockRows: View {
+    let service: MessagingService
+    @State private var iCloudOn = true
+    @State private var methods = MessagingService.BackupUnlockMethods()
+    @State private var changing = false
+    @State private var alert: String?
+
+    var body: some View {
+        SettingsToggleRow(systemName: "icloud.fill", color: .blue, title: "Unlock with iCloud Keychain",
+                          info: "A key in your iCloud Keychain also unlocks your backup, so a new iPhone signed in to your Apple Account gets your chats back without your password, passkey or recovery key. That means anyone who gets into your Apple Account and its iCloud Keychain could unlock it too. Turning this off removes that key from all your Apple devices and from your backup. You need a password, passkey or recovery key first.",
+                          isOn: Binding(get: { iCloudOn }, set: { on in
+                              guard !changing else { return }
+                              iCloudOn = on
+                              changing = true
+                              Task {
+                                  let result = await service.setICloudBackupUnlock(enabled: on)
+                                  changing = false
+                                  switch result {
+                                  case .done: break
+                                  case .needsOtherMethod:
+                                      alert = "Add a passkey, recovery key or account password in Account first, so you can still unlock your backup without iCloud Keychain."
+                                  case .failed:
+                                      alert = "Couldn't change this. Check you're online and try again."
+                                  }
+                                  refresh()
+                              }
+                          }))
+            .disabled(changing)
+        Text(unlockSummary)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .onAppear(perform: refresh)
+            .alert("Unlock with iCloud Keychain", isPresented: Binding(get: { alert != nil }, set: { if !$0 { alert = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(alert ?? "")
+            }
+    }
+
+    private func refresh() {
+        iCloudOn = service.iCloudBackupUnlockEnabled
+        methods = service.backupUnlockMethods
+    }
+
+    private var unlockSummary: String {
+        var ways: [String] = []
+        if methods.password { ways.append("your account password") }
+        if methods.passkeys == 1 { ways.append("your passkey") }
+        if methods.passkeys > 1 { ways.append("your \(methods.passkeys) passkeys") }
+        if methods.recoveryKey { ways.append("your recovery key") }
+        if methods.iCloudKeychain && iCloudOn { ways.append("your iCloud Keychain") }
+        guard !ways.isEmpty else { return "Your backup can't be unlocked on a new device yet." }
+        return "Can unlock your backup: " + ways.formatted(.list(type: .or)) + "."
+    }
+}
+
 private struct HistoryBackupStatusRow: View {
     let service: MessagingService
 

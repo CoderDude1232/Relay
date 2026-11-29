@@ -35,7 +35,7 @@
 - 📞 **Encrypted calls.** Voice and video, one-to-one or in groups, relayed by default so the other side never sees your IP address.
 - 🔑 **No phone number.** Sign up with a username and a passkey; an email is optional.
 - ⏳ **Disappearing messages.** Set a timer and messages go from every device in the chat.
-- ☁️ **Encrypted backups.** Optional iCloud backups, encrypted with a key only you hold.
+- ☁️ **Encrypted backups.** Unlocked by your password, passkey or recovery key, and by your iCloud Keychain unless you turn that off. Relay can't read them.
 
 ## What's in this repository
 

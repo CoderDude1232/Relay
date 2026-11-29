@@ -615,11 +615,18 @@ other demo accounts in the chat list.
 `PUT /v1/accounts/me/storage` (sig) `{blob, baseVersion}` → `{version}`; `409` if
 `baseVersion` isn't current (another device wrote first — re-read, merge, retry);
 ≤512 KiB; 120 writes/account/hour. The blob is opaque to the relay: the client
-stores its chat and group list (no messages) as `"RAS1" | AES-GCM(len | JSON |
-zero padding to 4 KiB)` under a key from Argon2id(account password, salt =
-SHA-256("relay-account-storage-v1|" + accountId)[0..16]), and restores it after
-signing in with the account password. Deleted with the account; a demo reset
-clears it.
+stores its chat and group list (no messages) encrypted under a random content
+key (`Relay/AccountStorage.swift`), which also derives the message-history
+backup key. The blob carries **slots**, each a copy of the content key wrapped
+for one way of unlocking: the account password (Argon2id, salt =
+SHA-256("relay-account-storage-v1|" + accountId)[0..16]), each passkey (WebAuthn
+PRF), the recovery key, and an **iCloud Keychain** key (a random key synced by
+Apple to the user's devices, one slot per Apple Account). So whoever controls
+the user's iCloud Keychain can also unlock the backup. That slot is on by
+default and can be turned off in Settings → Data & Storage once another slot
+exists; turning it off removes every iCloud slot and the key, and the choice
+syncs to the account's other devices inside the blob. Older `"RAS1"` blobs
+(password only) are still read. Deleted with the account; a demo reset clears it.
 
 ## History backup storage
 

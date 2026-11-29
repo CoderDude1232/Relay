@@ -8,6 +8,11 @@
 //  chat list and message history with no password, passkey or recovery key.
 //  The relay sees only the wrapped slot, never this key.
 //
+//  So whoever controls the user's iCloud Keychain can unlock their backup.
+//  Settings → Data & Storage says so, and lets them turn it off
+//  (AccountStorage.swift setICloudBackupUnlock), which removes the slots and
+//  this key; the choice travels with the chat list to their other devices.
+//
 //  Kept apart from the app's other Keychain items, so signing out keeps it
 //  (signing back in restores); deleting the account or an emergency wipe
 //  removes it everywhere.
@@ -54,6 +59,12 @@ nonisolated enum ICloudBackupKey {
         case errSecDuplicateItem: return load(accountId: accountId) // another device's copy synced in
         default: return nil
         }
+    }
+
+    /// Removes this account's key from iCloud Keychain (and so from the
+    /// user's other Apple devices).
+    static func delete(accountId: String) {
+        SecItemDelete(query(accountId) as CFDictionary)
     }
 
     /// Removes every account's key from iCloud Keychain.

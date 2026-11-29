@@ -234,7 +234,8 @@ extension MessagingService {
     /// Whether this device can keep the chat list with the account (it has
     /// the content key, or the PIN or iCloud Keychain key that unwraps it).
     var keepsChatListWithAccount: Bool {
-        contentKey != nil || passwordKey != nil || ICloudBackupKey.load(accountId: credentials.accountId) != nil
+        contentKey != nil || passwordKey != nil
+            || (iCloudBackupUnlockEnabled && ICloudBackupKey.load(accountId: credentials.accountId) != nil)
     }
 
     /// Key for the message-history backup, derived from the chat list's content
@@ -308,6 +309,12 @@ extension MessagingService {
         if let key = object?["recoveryKey"] as? String, !key.isEmpty {
             setKV(Self.recoveryKeyKV, Data(key.utf8))
         }
+        if let setting = object?[Self.iCloudUnlockField] as? [String: Any],
+           let on = setting["on"] as? Bool, let at = (setting["at"] as? NSNumber)?.int64Value,
+           at > readKVInt(Self.iCloudUnlockAtKV) {
+            writeKVInt(Self.iCloudUnlockOffKV, on ? 0 : 1)
+            writeKVInt(Self.iCloudUnlockAtKV, at)
+        }
         if let snapshot = try? JSONDecoder().decode(BackupSnapshot.self, from: plaintext) {
             importBackupSnapshot(snapshot)
             importProfileKeys(from: snapshot)
@@ -321,6 +328,10 @@ extension MessagingService {
               var object = try? JSONSerialization.jsonObject(with: json) as? [String: Any]
         else { return nil }
         if let key = recoveryKey { object["recoveryKey"] = key }
+        let settingAt = readKVInt(Self.iCloudUnlockAtKV)
+        if settingAt > 0 {
+            object[Self.iCloudUnlockField] = ["on": iCloudBackupUnlockEnabled, "at": settingAt] as [String: Any]
+        }
         let writtenAt = max(Int64(Date().timeIntervalSince1970 * 1000), storageSeenAt + 1)
         object[Self.writtenAtField] = writtenAt
         guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
@@ -344,7 +355,7 @@ extension MessagingService {
         if key == nil, let passwordKey, let slot = serverSlots.first(where: { $0.kind == .password }) {
             key = AccountStorageCrypto.unwrap(slot, slotKey: passwordKey)
         }
-        if key == nil, let iCloudKey = ICloudBackupKey.load(accountId: credentials.accountId) {
+        if key == nil, iCloudBackupUnlockEnabled, let iCloudKey = ICloudBackupKey.load(accountId: credentials.accountId) {
             let id = ICloudBackupKey.slotId(for: iCloudKey)
             if let slot = serverSlots.first(where: { $0.kind == .iCloudKeychain && $0.id == id }) {
                 key = AccountStorageCrypto.unwrap(slot, slotKey: ICloudBackupKey.slotKey(for: iCloudKey))
@@ -413,8 +424,12 @@ extension MessagingService {
         guard !isDemoAccount else { return }
         let accountId = credentials.accountId
         // Already done on this device: nothing to fetch.
-        if contentKey != nil, let iCloudKey = ICloudBackupKey.load(accountId: accountId),
+        if iCloudBackupUnlockEnabled, contentKey != nil, let iCloudKey = ICloudBackupKey.load(accountId: accountId),
            kvData(Self.iCloudSlotKV) == ICloudBackupKey.slotId(for: iCloudKey) {
+            return
+        }
+        if !iCloudBackupUnlockEnabled, contentKey != nil, kvData(Self.iCloudSlotKV) == nil,
+           !slots.contains(where: { $0.kind == .iCloudKeychain }) {
             return
         }
         let stored: (blob: Data, version: Int64)?
@@ -432,6 +447,11 @@ extension MessagingService {
             importStored(plaintext)
         }
         backupNeedsUnlock = false
+        guard iCloudBackupUnlockEnabled else {
+            // Turned off here or on another device: no iCloud copy of the key.
+            await removeICloudBackupUnlock()
+            return
+        }
         guard let iCloudKey = ICloudBackupKey.loadOrCreate(accountId: accountId) else { return }
         let id = ICloudBackupKey.slotId(for: iCloudKey)
         let hasSlot = { self.slots.contains(where: { $0.kind == .iCloudKeychain && $0.id == id }) }
@@ -450,6 +470,71 @@ extension MessagingService {
     }
 
     private static let iCloudSlotKV = "me:iCloudSlotId"
+    /// 1 when the user turned iCloud Keychain unlocking off; on by default.
+    private static let iCloudUnlockOffKV = "me:iCloudUnlockOff"
+    /// When that was last changed (ms), so the newest choice wins across devices.
+    private static let iCloudUnlockAtKV = "me:iCloudUnlockAt"
+    private static let iCloudUnlockField = "iCloudUnlock"
+
+    /// Whether iCloud Keychain may unlock the backup.
+    var iCloudBackupUnlockEnabled: Bool { readKVInt(Self.iCloudUnlockOffKV) == 0 }
+
+    /// The ways the backup can be unlocked, from its slots.
+    struct BackupUnlockMethods: Equatable {
+        var password = false
+        var passkeys = 0
+        var recoveryKey = false
+        var iCloudKeychain = false
+
+        /// Something other than iCloud Keychain.
+        var hasOtherThanICloud: Bool { password || passkeys > 0 || recoveryKey }
+    }
+
+    var backupUnlockMethods: BackupUnlockMethods {
+        var methods = BackupUnlockMethods()
+        for slot in slots {
+            switch slot.kind {
+            case .password: methods.password = true
+            case .passkey: methods.passkeys += 1
+            case .recoveryKey: methods.recoveryKey = true
+            case .iCloudKeychain: methods.iCloudKeychain = true
+            case nil: break
+            }
+        }
+        return methods
+    }
+
+    enum ICloudUnlockChange { case done, needsOtherMethod, failed }
+
+    /// Turns iCloud Keychain unlocking on or off for the account. Off needs
+    /// another way in (password, passkey or recovery key), so the backup
+    /// can't be locked out.
+    func setICloudBackupUnlock(enabled: Bool) async -> ICloudUnlockChange {
+        guard !isDemoAccount else { return .failed }
+        await restoreAccountStorage()
+        if !enabled, !backupUnlockMethods.hasOtherThanICloud { return .needsOtherMethod }
+        writeKVInt(Self.iCloudUnlockOffKV, enabled ? 0 : 1)
+        writeKVInt(Self.iCloudUnlockAtKV, max(Int64(Date().timeIntervalSince1970 * 1000), readKVInt(Self.iCloudUnlockAtKV) + 1))
+        if enabled {
+            setKV(Self.iCloudSlotKV, nil)
+            await ensureICloudBackupUnlock()
+            return await uploadAccountStorageReportingSuccess() ? .done : .failed
+        }
+        return await removeICloudBackupUnlock(force: true) ? .done : .failed
+    }
+
+    /// Drops every iCloud Keychain slot and this account's iCloud key. Kept
+    /// when nothing else could unlock the backup.
+    @discardableResult
+    private func removeICloudBackupUnlock(force: Bool = false) async -> Bool {
+        guard backupUnlockMethods.hasOtherThanICloud || !backupUnlockMethods.iCloudKeychain else { return false }
+        let had = slots.contains(where: { $0.kind == .iCloudKeychain })
+        slots = slots.filter { $0.kind != .iCloudKeychain }
+        setKV(Self.iCloudSlotKV, nil)
+        ICloudBackupKey.delete(accountId: credentials.accountId)
+        guard had || force else { return true }
+        return await uploadAccountStorageReportingSuccess()
+    }
 
     // MARK: Recovery key
 
