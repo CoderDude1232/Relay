@@ -680,21 +680,23 @@ struct ChatView: View {
                     }
 
                     if isGroup, let grp = service.group(for: conversationId) {
-                        Button {
-                            let others = grp.members.filter { $0 != (callManager.ownAccountId ?? "") }
-                            Task {
-                                await callManager.startGroupCall(
-                                    groupId: grp.id,
-                                    groupName: grp.name,
-                                    participants: others,
-                                    kind: .audio
-                                )
+                        ForEach([CallKind.audio, .video], id: \.self) { kind in
+                            Button {
+                                let others = grp.members.filter { $0 != (callManager.ownAccountId ?? "") }
+                                Task {
+                                    await callManager.startGroupCall(
+                                        groupId: grp.id,
+                                        groupName: grp.name,
+                                        participants: others,
+                                        kind: kind
+                                    )
+                                }
+                            } label: {
+                                Image(systemName: kind == .video ? "video.fill" : "phone.fill")
+                                    .accessibilityLabel(kind == .video ? "Group video call" : "Group voice call")
                             }
-                        } label: {
-                            Image(systemName: "phone.badge.plus")
-                                .accessibilityLabel("Start group call")
+                            .disabled(callManager.isInGroupCall || callControlsDisabled)
                         }
-                        .disabled(callManager.isInGroupCall || callControlsDisabled)
                     }
 
                     Menu {

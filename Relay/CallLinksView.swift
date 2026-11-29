@@ -105,10 +105,17 @@ struct CallLinksView: View {
                                     }
                                     .buttonStyle(.bordered)
                                     Spacer(minLength: 0)
-                                    Button {
-                                        Task {
-                                            if await callManager.startLinkCall(callId: link.id, name: link.name) {
-                                                dismiss()
+                                    Menu {
+                                        ForEach([CallKind.audio, .video], id: \.self) { kind in
+                                            Button {
+                                                Task {
+                                                    if await callManager.startLinkCall(callId: link.id, name: link.name, kind: kind) {
+                                                        dismiss()
+                                                    }
+                                                }
+                                            } label: {
+                                                Label(kind == .video ? "Video Call" : "Voice Call",
+                                                      systemImage: kind == .video ? "video.fill" : "phone.fill")
                                             }
                                         }
                                     } label: {
