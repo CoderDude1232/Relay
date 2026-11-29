@@ -59,25 +59,13 @@ enum AccountStorageCrypto {
     nonisolated static func deriveKey(password: String, accountId: String) -> Data? {
         _ = sodium_init()
         let salt = Array(SHA256.hash(data: Data("relay-account-storage-v1|\(accountId)".utf8)).prefix(Int(crypto_pwhash_SALTBYTES)))
-        var key = [UInt8](repeating: 0, count: 32)
-        // Plain bytes with an explicit length (see AccountPasswordKey.derive).
+        // SecureStorage's Argon2id, not libsodium's (see Argon2id.swift);
+        // the same output, so existing password slots still open.
         var passwordBytes = Array(password.utf8)
-        guard !passwordBytes.isEmpty else { return nil }
         defer { sodium_memzero(&passwordBytes, passwordBytes.count) }
-        let keyLength = key.count
-        let rc = passwordBytes.withUnsafeBufferPointer { pw in
-            salt.withUnsafeBufferPointer { saltBytes in
-                key.withUnsafeMutableBufferPointer { out in
-                    pw.withMemoryRebound(to: CChar.self) { pwChars in
-                        crypto_pwhash(out.baseAddress!, UInt64(keyLength), pwChars.baseAddress!, UInt64(pwChars.count),
-                                      saltBytes.baseAddress!,
-                                      UInt64(crypto_pwhash_OPSLIMIT_MODERATE), Int(crypto_pwhash_MEMLIMIT_INTERACTIVE),
-                                      crypto_pwhash_ALG_ARGON2ID13)
-                    }
-                }
-            }
-        }
-        return rc == 0 ? Data(key) : nil
+        guard var key = Argon2id.hash(passwordBytes, salt: salt) else { return nil }
+        defer { sodium_memzero(&key, key.count) }
+        return Data(key)
     }
 
     /// Slot key for a passkey, from its PRF output.

@@ -17,6 +17,7 @@ import Foundation
 import Intents
 import Observation
 import RelayCore
+import SecureStorage
 import Security
 
 enum PanicUnlockResult: Equatable {
@@ -314,24 +315,13 @@ final class PanicModeManager {
         return Data(salt)
     }
 
-    /// Argon2id (libsodium, interactive limits), hex-encoded. The PIN is short,
-    /// so per-guess cost is what matters; online attempts are also rate-limited.
+    /// Argon2id (moderate passes, interactive memory), hex-encoded. The PIN is
+    /// short, so per-guess cost is what matters; online attempts are also
+    /// rate-limited. SecureStorage's Argon2id, not libsodium's (see
+    /// Argon2id.swift); the same output, so a PIN set before still matches.
     nonisolated private static func argon2id(_ pin: String, salt: Data) -> String? {
-        _ = sodium_init()
         guard salt.count == Int(crypto_pwhash_SALTBYTES) else { return nil }
-        var out = [UInt8](repeating: 0, count: 32)
-        let saltBytes = [UInt8](salt)
-        let pinLength = UInt64(pin.utf8.count)
-        let rc = pin.withCString { pw in
-            crypto_pwhash(
-                &out, UInt64(out.count),
-                pw, pinLength, saltBytes,
-                UInt64(crypto_pwhash_OPSLIMIT_MODERATE),
-                Int(crypto_pwhash_MEMLIMIT_INTERACTIVE),
-                crypto_pwhash_ALG_ARGON2ID13
-            )
-        }
-        guard rc == 0 else { return nil }
+        guard var out = Argon2id.hash(Array(pin.utf8), salt: [UInt8](salt)) else { return nil }
         defer { sodium_memzero(&out, out.count) }
         return out.map { String(format: "%02x", $0) }.joined()
     }
