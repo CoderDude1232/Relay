@@ -2230,6 +2230,11 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 	err := s.blobs.PutMax(id, body, maxBytes)
 	if err == nil {
 		stored = body.n
+		s.blobs.Commit(id)
+	} else {
+		// A failed upload (too large, the client went away, a disk error)
+		// leaves the id uploadable, so the sender can try again.
+		s.blobs.Release(id)
 	}
 	switch {
 	case errors.Is(err, blob.ErrTooLarge):
