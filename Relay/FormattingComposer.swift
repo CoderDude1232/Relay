@@ -40,9 +40,6 @@ struct FormattingTextEditor: UIViewRepresentable {
     var maxLines: Int = 8
     var context: ComposerContext
     @Binding var isFocused: Bool
-    /// Disables autocorrect, spell-check and smart punctuation so the keyboard
-    /// doesn't learn from what's typed.
-    var incognito: Bool = false
     /// Return on a hardware keyboard sends (Shift-Return adds a line). The
     /// on-screen keyboard's return key still adds a line.
     var onSubmit: (() -> Void)? = nil
@@ -90,29 +87,15 @@ struct FormattingTextEditor: UIViewRepresentable {
         tv.textContainerInset = UIEdgeInsets(top: 9, left: 10, bottom: 9, right: 10)
         tv.isScrollEnabled = false
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        applyIncognito(to: tv)
         ctx.coordinator.setupPlaceholder(in: tv)
         context.textView = tv
         return tv
-    }
-
-    /// Toggling while focused needs reloadInputViews() to take effect.
-    private func applyIncognito(to tv: UITextView) {
-        let newType: UITextAutocorrectionType = incognito ? .no : .default
-        guard tv.autocorrectionType != newType else { return }
-        tv.autocorrectionType = newType
-        tv.spellCheckingType = incognito ? .no : .default
-        tv.smartQuotesType = incognito ? .no : .default
-        tv.smartDashesType = incognito ? .no : .default
-        tv.smartInsertDeleteType = incognito ? .no : .default
-        if tv.isFirstResponder { tv.reloadInputViews() }
     }
 
     func updateUIView(_ tv: UITextView, context ctx: Context) {
         (tv as? ComposerTextView)?.onSubmit = onSubmit
         (tv as? ComposerTextView)?.onPasteImages = onPasteImages
         context.textView = tv
-        applyIncognito(to: tv)
         if tv.text != text { tv.text = text }
         ctx.coordinator.updatePlaceholder(in: tv)
         if isFocused && !tv.isFirstResponder {

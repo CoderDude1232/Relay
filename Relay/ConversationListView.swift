@@ -116,7 +116,7 @@ struct ConversationListView: View {
                 }
             }
             .navigationTitle("Chats")
-            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search").incognitoKeyboard()
+            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search")
             .searchFocused($searchFocused)
             .background { keyboardShortcuts }
             .onAppear {
@@ -1441,7 +1441,7 @@ private struct NewChatSheet: View {
                     }
                 }
             }
-            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search by name").incognitoKeyboard()
+            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search by name")
             .navigationTitle("New Chat")
             .navigationBarTitleDisplayMode(.inline)
             // A scanned invite code opens its own screen; get out of the way.

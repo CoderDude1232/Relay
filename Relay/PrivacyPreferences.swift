@@ -48,8 +48,6 @@ nonisolated enum PrivacyPreferences {
     static let linkPreviewsKey = "relay.linkPreviews"
     /// Send typing indicators. On by default.
     static let sendTypingKey = "relay.sendTyping"
-    /// Ask the keyboard not to learn what you type. On by default.
-    static let incognitoKeyboardKey = "privacy.incognitoKeyboard"
     /// The user explicitly agreed to contact discovery (address-book matching).
     // v2: consent now covers phone numbers as well as emails, so it is asked again.
     static let contactDiscoveryConsentKey = "relay.contactDiscoveryConsent.v2"
@@ -70,10 +68,6 @@ nonisolated enum PrivacyPreferences {
 
     static var sendTypingEnabled: Bool {
         defaults.object(forKey: sendTypingKey) as? Bool ?? true
-    }
-
-    static var incognitoKeyboardEnabled: Bool {
-        defaults.object(forKey: incognitoKeyboardKey) as? Bool ?? true
     }
 
     static var contactDiscoveryConsented: Bool {

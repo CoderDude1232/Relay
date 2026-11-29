@@ -62,7 +62,7 @@ struct NewGroupView: View {
                         .settingsBareRow()
                 }
                 Section("Group name") {
-                    TextField("e.g. Family, Book Club", text: $name).incognitoKeyboard()
+                    TextField("e.g. Family, Book Club", text: $name)
                         .accessibilityLabel("Group name")
                 }
                 let candidates = chatCandidates
@@ -547,7 +547,7 @@ struct GroupInfoView: View {
             }
             .overlay { if working { ProgressView() } }
             .alert("Rename Group", isPresented: $editingName) {
-                TextField("Name", text: $draftName).incognitoKeyboard()
+                TextField("Name", text: $draftName)
                 Button("Save") {
                     guard let group else { return }
                     let name = draftName.trimmingCharacters(in: .whitespaces)
@@ -557,7 +557,7 @@ struct GroupInfoView: View {
                 Button("Cancel", role: .cancel) {}
             }
             .alert("Group Description", isPresented: $editingDescription) {
-                TextField("Description", text: $draftDescription).incognitoKeyboard()
+                TextField("Description", text: $draftDescription)
                 Button("Save") {
                     guard let group else { return }
                     run { try await service.setGroupDescription(draftDescription, groupId: group.id) }

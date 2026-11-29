@@ -278,7 +278,6 @@ struct SettingsView: View {
         ("Read Receipts", "read receipts seen blue ticks", .privacy),
         ("Typing Indicators", "typing", .privacy),
         ("Link Previews", "link preview", .privacy),
-        ("Incognito Keyboard", "keyboard autocorrect learning", .privacy),
         ("Notification Previews", "notifications lock screen preview banner", .notifications),
         ("Notification Delivery", "faster alerts push instant wake notifications", .notifications),
         ("Protect IP Address in Calls", "calls ip address relay-only relay only turn direct location", .chats),
@@ -935,7 +934,6 @@ private struct HistoryBackupStatusRow: View {
 struct PrivacySettingsView: View {
     let service: MessagingService
     @Environment(AppModel.self) private var model
-    @AppStorage(PrivacyPreferences.incognitoKeyboardKey) private var incognitoKeyboard = true
     @AppStorage(PrivacyPreferences.sendTypingKey) private var sendTyping = true
     @AppStorage(PrivacyPreferences.linkPreviewsKey) private var linkPreviews = true
     @AppStorage(PrivacyPreferences.spotlightIndexingKey) private var spotlightIndexing = false
@@ -1013,9 +1011,6 @@ struct PrivacySettingsView: View {
                 SettingsToggleRow(systemName: "timer", color: .orange, title: "Send Delay",
                                   info: "Waits a moment, a random amount, before each message goes out, so it's harder for someone watching internet traffic to tell when you're chatting.",
                                   isOn: Binding(get: { service.sendJitterEnabled }, set: { service.sendJitterEnabled = $0 }))
-                SettingsToggleRow(systemName: "keyboard", color: .indigo, title: "Incognito Keyboard",
-                                  info: "Asks your keyboard not to learn or remember what you type in Relay.",
-                                  isOn: Binding(get: { incognitoKeyboard }, set: { incognitoKeyboard = $0 }))
                 SettingsToggleRow(systemName: "exclamationmark.shield", color: .red, title: "Scam Warnings",
                                   info: "Relay checks incoming messages with links, money or code requests on your iPhone (with Apple Intelligence where available) and warns you if one looks like a scam. Nothing is sent anywhere, and nobody is reported unless you choose to.",
                                   isOn: $scamWarnings)

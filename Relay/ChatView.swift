@@ -201,7 +201,6 @@ struct ChatView: View {
     @State private var pinnedMessage: StoredMessage?
     @State private var showingStarred = false
     @State private var mentionQuery: String? = nil
-    @AppStorage(PrivacyPreferences.incognitoKeyboardKey) private var incognitoKeyboard = true
     @State private var lastTypingSentAt: Date?
     @State private var isAtBottom = true
     @State private var scrollViewProxy: ScrollViewProxy?
@@ -1819,7 +1818,6 @@ struct ChatView: View {
                             maxLines: Self.maxDraftLines,
                             context: composerContext,
                             isFocused: $composerFocused,
-                            incognito: incognitoKeyboard,
                             onSubmit: { send() },
                             onPasteImages: editingMessage == nil && !isNoteToSelf ? { pasteImages($0) } : nil
                         )
@@ -4938,7 +4936,7 @@ private struct PendingAttachmentPreviewSheet: View {
                     .padding(.vertical, 8)
                 }
 
-                TextField("Add a caption", text: $caption, axis: .vertical).incognitoKeyboard()
+                TextField("Add a caption", text: $caption, axis: .vertical)
                     .lineLimit(1...4)
                     .textFieldStyle(.roundedBorder)
                     .padding(.horizontal, 16)
