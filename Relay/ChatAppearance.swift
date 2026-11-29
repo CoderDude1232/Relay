@@ -208,11 +208,20 @@ final class ChatAppearance {
     }
 
     /// Downscaled, then blurred once, so pages don't blur a full-size photo
-    /// on every render.
+    /// on every render. A light blur: the photo stays recognisable, and the
+    /// wash in `pageBackground` keeps text on it readable.
     private static func soften(_ image: UIImage?) -> UIImage? {
-        guard let image, let small = image.preparingThumbnail(of: CGSize(width: 240, height: 240 * image.size.height / max(image.size.width, 1))),
-              let input = CIImage(image: small) else { return nil }
-        let blurred = input.clampedToExtent().applyingGaussianBlur(sigma: 14).cropped(to: input.extent)
+        guard let image else { return nil }
+        // Drawn upright first: Core Image reads the stored pixels and ignores
+        // the photo's rotation, which would show a portrait photo sideways.
+        let size = CGSize(width: 720, height: 720 * image.size.height / max(image.size.width, 1))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let upright = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        guard let input = CIImage(image: upright) else { return nil }
+        let blurred = input.clampedToExtent().applyingGaussianBlur(sigma: 6).cropped(to: input.extent)
         guard let cg = CIContext().createCGImage(blurred, from: input.extent) else { return nil }
         return UIImage(cgImage: cg)
     }
@@ -289,7 +298,7 @@ final class ChatAppearance {
     var pageBackground: some View {
         if wallpaper == .photo, let soft = softenedPhoto {
             WindowAnchoredImage(image: soft)
-                .overlay(Color(.systemBackground).opacity(0.55))
+                .overlay(Color(.systemBackground).opacity(0.4))
         } else {
             background
         }
