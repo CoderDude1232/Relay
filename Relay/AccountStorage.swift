@@ -553,6 +553,7 @@ extension MessagingService {
         snapshot.profileKeys = peerProfileKeys()
         snapshot.myProfileKey = myProfileKey
         snapshot.myProfileKeyAt = readKVInt(Self.myProfileKeyAtKV)
+        snapshot.myProfileWrite = myProfileWrite
         return snapshot
     }
 

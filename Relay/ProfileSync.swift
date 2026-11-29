@@ -10,6 +10,12 @@
 //  it whenever they like: after connecting, when a chat opens and straight
 //  after a restore, so a photo is never stuck at whatever was last pushed.
 //
+//  Contacts can only read: the write secret is random, kept with the profile
+//  key in the chat list but never sent to contacts, and every profile is
+//  signed with our identity key, which contacts check. (Version 1 derived the
+//  write secret from the shared key, so any contact could replace or delete
+//  the profile; the first v2 run moves to a new key and deletes the old copy.)
+//
 //  The profile key goes with the chat list (AccountStorage.swift), so all our
 //  devices share it and a restored device keeps contacts' keys. Blocking
 //  someone changes it, and everyone else is sent the new one.
@@ -17,6 +23,7 @@
 
 import CryptoKit
 import Foundation
+import LibSignalClient
 import OSLog
 import RelayKit
 import SecureStorage
@@ -29,24 +36,39 @@ extension MessagingService {
     static let myProfileKeyKV = "me:profileKey"
     /// When the key was made or adopted (ms), so the newest wins across devices.
     static let myProfileKeyAtKV = "me:profileKeyAt"
+    /// The write secret for our current key; never leaves our own devices.
+    static let myProfileWriteKV = "me:profileWrite"
     private static let myProfileUploadedKV = "me:profileUploaded"   // "<rev>|<key tag>"
     private static let myProfileUploadedAtKV = "me:profileUploadedAt"
     private static let profileSyncAtKV = "me:profileSyncAt"
     static let blobSize = 64 << 10
 
+    /// What a profile key opens: where the profile is and how it's encrypted.
+    /// Anyone holding the key can read; writing needs the separate secret.
     struct ProfileKeys {
         let id: Data
-        let write: Data
         let enc: SymmetricKey
 
         init(_ key: Data) {
             func derive(_ label: String) -> SymmetricKey {
                 HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: key), info: Data(label.utf8), outputByteCount: 32)
             }
-            id = derive("relay-profile-v1-id").withUnsafeBytes { Data($0) }
-            write = derive("relay-profile-v1-write").withUnsafeBytes { Data($0) }
-            enc = derive("relay-profile-v1-enc")
+            id = derive("relay-profile-v2-id").withUnsafeBytes { Data($0) }
+            enc = derive("relay-profile-v2-enc")
         }
+
+        /// Where a version-1 profile was and its write secret, to delete it.
+        static func legacy(_ key: Data) -> (id: Data, write: Data) {
+            func derive(_ label: String) -> Data {
+                HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: key), info: Data(label.utf8), outputByteCount: 32)
+                    .withUnsafeBytes { Data($0) }
+            }
+            return (derive("relay-profile-v1-id"), derive("relay-profile-v1-write"))
+        }
+    }
+
+    private static func randomSecret() -> Data {
+        SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
     }
 
     // MARK: - Keys
@@ -63,23 +85,38 @@ extension MessagingService {
         }
     }
 
-    /// Our profile key, made on first use.
+    /// Our profile key, made (with its write secret) on first use.
     var myProfileKey: Data {
         if let key = profileKV(Self.myProfileKeyKV), key.count == 32 { return key }
-        let key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        let key = Self.randomSecret()
         setProfileKV(Self.myProfileKeyKV, key)
+        setProfileKV(Self.myProfileWriteKV, Self.randomSecret())
         writeKVInt(Self.myProfileKeyAtKV, Int64(Date().timeIntervalSince1970 * 1000))
         return key
     }
 
+    /// The write secret for `myProfileKey`; nil until a key from version 1
+    /// has been replaced.
+    var myProfileWrite: Data? {
+        profileKV(Self.myProfileWriteKV).flatMap { $0.count == 32 ? $0 : nil }
+    }
+
     /// Takes the profile key another of our devices uses, if it's newer than
-    /// ours (from the chat list).
-    func adoptMyProfileKey(_ key: Data, madeAt: Int64) {
-        guard key.count == 32, key != profileKV(Self.myProfileKeyKV), madeAt > readKVInt(Self.myProfileKeyAtKV) else { return }
+    /// ours (from the chat list). Only with its write secret: a key without
+    /// one comes from a version-1 device, and this device would lose the
+    /// ability to update its own profile.
+    func adoptMyProfileKey(_ key: Data, write: Data?, madeAt: Int64) {
+        guard key.count == 32, let write, write.count == 32,
+              key != profileKV(Self.myProfileKeyKV) || myProfileWrite == nil,
+              madeAt > readKVInt(Self.myProfileKeyAtKV) || myProfileWrite == nil
+        else { return }
         setProfileKV(Self.myProfileKeyKV, key)
+        setProfileKV(Self.myProfileWriteKV, write)
         writeKVInt(Self.myProfileKeyAtKV, madeAt)
-        distributeProfileUpdate()
-        Task { await uploadMyProfile() }
+        Task {
+            await uploadMyProfile()
+            distributeProfileUpdate()
+        }
     }
 
     static func peerProfileKeyKV(_ account: String) -> String { "ppk:\(account)" }
@@ -117,6 +154,11 @@ extension MessagingService {
     func uploadMyProfile(force: Bool = false) async {
         guard !isDemoAccount else { return }
         let key = myProfileKey
+        guard let write = myProfileWrite else {
+            // A version-1 key: contacts hold its write secret. Replace it.
+            await rotateMyProfileKey()
+            return
+        }
         let marker = Data("\(max(myProfileRevision, 1))|\(Self.keyTag(key))".utf8)
         let age = Int64(Date().timeIntervalSince1970) - readKVInt(Self.myProfileUploadedAtKV)
         guard force || profileKV(Self.myProfileUploadedKV) != marker || age > 7 * 86400 else { return }
@@ -133,25 +175,42 @@ extension MessagingService {
         }
         let keys = ProfileKeys(key)
         do {
-            let blob = try Self.sealProfile(profile, avatar: myAvatarData, keys: keys)
-            try await apiClient.putProfile(id: keys.id, writeSecret: keys.write, blob: blob)
+            let identity = try ownIdentityKeyPair()
+            let blob = try Self.sealProfile(profile, avatar: myAvatarData, keys: keys, identity: identity)
+            try await apiClient.putProfile(id: keys.id, writeSecret: write, blob: blob)
             setProfileKV(Self.myProfileUploadedKV, marker)
             writeKVInt(Self.myProfileUploadedAtKV, Int64(Date().timeIntervalSince1970))
+        } catch RelayAPIError.http(status: 403, _) where !rotatingAfterRefusal {
+            // Someone else holds this id (another of our devices that made the
+            // same key with a different secret, or a contact who got in first).
+            // A fresh key nobody has seen fixes it.
+            profileLog.error("profile id held under another write secret; changing key")
+            rotatingAfterRefusal = true
+            await rotateMyProfileKey()
+            rotatingAfterRefusal = false
         } catch {
             profileLog.error("profile upload failed: \(PrivacyRedactor.error(error), privacy: .public)")
         }
     }
 
-    /// After blocking someone: a new key, the old profile deleted, and the new
-    /// key sent to everyone else (distributeProfileUpdate skips the blocked).
+    /// After blocking someone (or to leave a version-1 key): a new key and
+    /// write secret, the profile uploaded under them before anyone learns the
+    /// key, the old copy deleted, and the new key sent to everyone else
+    /// (distributeProfileUpdate skips the blocked).
     func rotateMyProfileKey() async {
-        let old = ProfileKeys(myProfileKey)
-        let key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        setProfileKV(Self.myProfileKeyKV, key)
+        let oldKey = myProfileKey
+        let oldWrite = myProfileWrite
+        setProfileKV(Self.myProfileKeyKV, Self.randomSecret())
+        setProfileKV(Self.myProfileWriteKV, Self.randomSecret())
         writeKVInt(Self.myProfileKeyAtKV, Int64(Date().timeIntervalSince1970 * 1000))
         scheduleAccountStorageUploadIfChanged()
         await uploadMyProfile(force: true)
-        try? await apiClient.deleteProfile(id: old.id, writeSecret: old.write)
+        if let oldWrite {
+            try? await apiClient.deleteProfile(id: ProfileKeys(oldKey).id, writeSecret: oldWrite)
+        } else {
+            let legacy = ProfileKeys.legacy(oldKey)
+            try? await apiClient.deleteProfile(id: legacy.id, writeSecret: legacy.write)
+        }
         distributeProfileUpdate()
     }
 
@@ -171,8 +230,8 @@ extension MessagingService {
             case .unchanged, .missing:
                 return
             case .changed(let blob, let newETag):
-                guard let profile = Self.openProfile(blob, keys: keys) else {
-                    profileLog.error("a contact's profile didn't decrypt")
+                guard let profile = Self.openProfile(blob, keys: keys, signers: peerIdentityKeys(account)) else {
+                    profileLog.error("a contact's profile didn't decrypt or wasn't signed by them")
                     return
                 }
                 await applyFetchedProfile(profile, account: account)
@@ -239,12 +298,30 @@ extension MessagingService {
         Int64(bitPattern: SHA256.hash(data: key).prefix(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) })
     }
 
-    /// Largest serialized profile: the blob less nonce, tag and length.
-    private static let maxProfileBytes = blobSize - 12 - 16 - 4
+    /// Every identity key we hold for `account`'s devices (one, normally: an
+    /// account's devices share it).
+    private func peerIdentityKeys(_ account: String) -> [IdentityKey] {
+        let rows = (try? storage.database.query(
+            "SELECT identity_key FROM remote_identities WHERE address = ?", [.text(account)])) ?? []
+        return rows.compactMap { $0.first?.data }.compactMap { try? IdentityKey(bytes: $0) }
+    }
 
-    /// Pads and encrypts `profile` with our photo, re-encoding the photo
-    /// smaller until it fits.
-    static func sealProfile(_ profile: Relay_Content_EncryptedProfile, avatar: Data?, keys: ProfileKeys) throws -> Data {
+    static let profileSignatureSize = 64
+
+    /// What the identity key signs: the profile's id and its serialized body.
+    private static func profileSignedBytes(id: Data, body: Data) -> Data {
+        Data("relay-profile-v2|".utf8) + id + body
+    }
+
+    /// Largest serialized profile: the blob less nonce, tag, length and
+    /// signature.
+    private static let maxProfileBytes = blobSize - 12 - 16 - 4 - profileSignatureSize
+
+    /// Pads, signs and encrypts `profile` with our photo, re-encoding the
+    /// photo smaller until it fits. Plaintext: length ‖ body ‖ signature ‖ zeros.
+    static func sealProfile(
+        _ profile: Relay_Content_EncryptedProfile, avatar: Data?, keys: ProfileKeys, identity: IdentityKeyPair
+    ) throws -> Data {
         var profile = profile
         var body = try profile.serializedData()
         if let avatar {
@@ -259,9 +336,12 @@ extension MessagingService {
             body = try profile.serializedData()
         }
         guard body.count <= maxProfileBytes else { throw RelayAPIError.malformedResponse }
+        let signature = Data(identity.privateKey.generateSignature(message: profileSignedBytes(id: keys.id, body: body)))
+        guard signature.count == profileSignatureSize else { throw RelayAPIError.malformedResponse }
         var plaintext = Data()
         withUnsafeBytes(of: UInt32(body.count).bigEndian) { plaintext.append(contentsOf: $0) }
         plaintext.append(body)
+        plaintext.append(signature)
         plaintext.append(Data(count: blobSize - 12 - 16 - plaintext.count))
         guard let sealed = try AES.GCM.seal(plaintext, using: keys.enc, authenticating: keys.id).combined else {
             throw RelayAPIError.malformedResponse
@@ -269,15 +349,24 @@ extension MessagingService {
         return sealed
     }
 
-    static func openProfile(_ blob: Data, keys: ProfileKeys) -> Relay_Content_EncryptedProfile? {
-        guard blob.count == blobSize,
+    /// Decrypts a profile and checks it was signed by one of `signers`.
+    static func openProfile(
+        _ blob: Data, keys: ProfileKeys, signers: [IdentityKey]
+    ) -> Relay_Content_EncryptedProfile? {
+        guard blob.count == blobSize, !signers.isEmpty,
               let box = try? AES.GCM.SealedBox(combined: blob),
-              let plaintext = try? AES.GCM.open(box, using: keys.enc, authenticating: keys.id),
-              plaintext.count >= 4
+              let opened = try? AES.GCM.open(box, using: keys.enc, authenticating: keys.id),
+              opened.count >= 4
         else { return nil }
+        let plaintext = Data(opened)
         let length = Int(plaintext.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) })
-        guard length <= plaintext.count - 4 else { return nil }
-        return try? Relay_Content_EncryptedProfile(serializedBytes: plaintext.dropFirst(4).prefix(length))
+        guard length <= plaintext.count - 4 - profileSignatureSize else { return nil }
+        let body = plaintext.subdata(in: 4..<(4 + length))
+        let signature = plaintext.subdata(in: (4 + length)..<(4 + length + profileSignatureSize))
+        let signed = profileSignedBytes(id: keys.id, body: body)
+        guard signers.contains(where: { (try? $0.publicKey.verifySignature(message: signed, signature: signature)) == true })
+        else { return nil }
+        return try? Relay_Content_EncryptedProfile(serializedBytes: body)
     }
 }
 
@@ -287,7 +376,9 @@ extension MessagingService {
     /// profiles are then fetched, which is what brings photos back after a
     /// restore.
     func importProfileKeys(from snapshot: BackupSnapshot) {
-        if let key = snapshot.myProfileKey { adoptMyProfileKey(key, madeAt: snapshot.myProfileKeyAt ?? 0) }
+        if let key = snapshot.myProfileKey {
+            adoptMyProfileKey(key, write: snapshot.myProfileWrite, madeAt: snapshot.myProfileKeyAt ?? 0)
+        }
         var added = false
         for (account, key) in snapshot.profileKeys ?? [:] where key.count == 32 && account != credentials.accountId {
             guard peerProfileKey(account) == nil else { continue }

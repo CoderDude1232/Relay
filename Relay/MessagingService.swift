@@ -2135,6 +2135,10 @@ final class MessagingService {
     @ObservationIgnored private var cachedOwnAccessKey: Data?
     /// The hourly contact-profile check (ProfileSync.swift).
     @ObservationIgnored var profileRefreshTask: Task<Void, Never>?
+    /// Our account identity key pair, for signing our profile (ProfileSync.swift).
+    func ownIdentityKeyPair() throws -> IdentityKeyPair { try keychain.identityKeyPair() }
+    /// Set while a refused profile upload changes key, so it happens once.
+    @ObservationIgnored var rotatingAfterRefusal = false
 
     /// Short tag recording which access key a peer last got. Not secret: kv is
     /// encrypted at rest, and it only has to tell a rotated key from the old one.
@@ -2979,6 +2983,8 @@ final class MessagingService {
         var profileKeys: [String: Data]? = nil
         var myProfileKey: Data? = nil
         var myProfileKeyAt: Int64? = nil
+        /// The write secret for `myProfileKey`; only our own devices get it.
+        var myProfileWrite: Data? = nil
     }
 
     /// Leaves out what the user expects not to outlive this device: chats

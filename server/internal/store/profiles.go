@@ -54,8 +54,24 @@ func (s *Store) PutProfile(id, writeHash, blob []byte, day int64) error {
 			if n >= MaxProfiles {
 				return ErrProfilesFull
 			}
-			_, err = tx.Exec(ctx, `INSERT INTO profiles (id, write_hash, blob, written_day) VALUES ($1, $2, $3, $4)
+			// Two first writes can race past the SELECT. Only the one whose row
+			// went in succeeded; the other must not report success, or its
+			// owner would believe the id is held under its secret.
+			tag, err := tx.Exec(ctx, `INSERT INTO profiles (id, write_hash, blob, written_day) VALUES ($1, $2, $3, $4)
 				ON CONFLICT (id) DO NOTHING`, id, writeHash, blob, day)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 1 {
+				return nil
+			}
+			if err := tx.QueryRow(ctx, `SELECT write_hash FROM profiles WHERE id = $1 FOR UPDATE`, id).Scan(&stored); err != nil {
+				return err
+			}
+			if subtle.ConstantTimeCompare(stored, writeHash) != 1 {
+				return ErrProfileWriteKey
+			}
+			_, err = tx.Exec(ctx, `UPDATE profiles SET blob = $2, written_day = $3 WHERE id = $1`, id, blob, day)
 			return err
 		default:
 			return err
