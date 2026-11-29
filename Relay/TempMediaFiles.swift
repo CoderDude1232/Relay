@@ -40,10 +40,27 @@ nonisolated enum TempMediaFiles {
         return url
     }
 
-    /// Deletes one temp file (no-op for nil or files outside the temp dir).
+    /// Deletes one temp file: only a file `write` made, directly inside the
+    /// temp dir. A path that merely starts with the dir's name (a sibling such
+    /// as "relay-media-tmp-x/…"), the dir itself, a subfolder or a symlink is
+    /// left alone.
     static func remove(_ url: URL?) {
-        guard let url, url.standardizedFileURL.path.hasPrefix(directory.standardizedFileURL.path) else { return }
+        guard let url, isOurFile(url) else { return }
         try? FileManager.default.removeItem(at: url)
+    }
+
+    static func isOurFile(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let file = url.standardizedFileURL
+        let name = file.lastPathComponent
+        // write() names files "<UUID>" or "<UUID>.<ext>".
+        guard UUID(uuidString: String(name.prefix(36))) != nil,
+              name.count == 36 || name.dropFirst(36).first == "." else { return false }
+        let parent = file.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        let base = directory.resolvingSymlinksInPath().standardizedFileURL
+        guard parent.pathComponents == base.pathComponents else { return false }
+        let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
+        return values?.isSymbolicLink != true && values?.isRegularFile != false
     }
 
     /// Deletes every leftover decrypted temp file. Call at launch and on wipe.
