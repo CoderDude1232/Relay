@@ -53,9 +53,9 @@ final class PinLockManager {
 
     // Keychain items (the shared Keychain service, so a full wipe removes them).
     private enum Item {
-        /// salt ‖ PBKDF2(PIN): the "ask" mode check.
+        /// The "ask" mode check (see makeCheck).
         static let pinCheck = "pin-lock.pin-check"
-        /// salt ‖ PBKDF2(distress PIN)
+        /// The distress PIN's check, the same way.
         static let distressCheck = "pin-lock.distress-check"
         static let failures = "pin-lock.failures"
         static let lockedUntil = "pin-lock.locked-until"
@@ -117,11 +117,17 @@ final class PinLockManager {
 
     private func unlockAsk(_ pin: String) async -> PinUnlockResult {
         if let until = currentLockout() { return .waitUntil(until) }
-        guard await Self.matches(pin, check: try? keychain.loadSecret(for: Item.pinCheck)) else {
+        let stored = try? keychain.loadSecret(for: Item.pinCheck)
+        guard await Self.matches(pin, check: stored, keychain: keychain) else {
             if let until = recordFailure() { return .waitUntil(until) }
             return .wrong(attemptsLeft: nil)
         }
         resetFailures()
+        if let stored, Self.isOlderCheck(stored) {
+            // Made before checks were tied to the Secure Enclave: replace it.
+            let keychain = self.keychain
+            Task { if let check = try? await Self.makeCheck(pin, keychain: keychain) { try? keychain.storeSecret(check, for: Item.pinCheck) } }
+        }
         isLocked = false
         return .unlocked
     }
@@ -176,7 +182,7 @@ final class PinLockManager {
     // MARK: - Distress
 
     private func matchesDistress(_ pin: String) async -> Bool {
-        await Self.matches(pin, check: try? keychain.loadSecret(for: Item.distressCheck))
+        await Self.matches(pin, check: try? keychain.loadSecret(for: Item.distressCheck), keychain: keychain)
     }
 
     /// Deletes the relay's key and sends the emergency wipe while the Keychain
@@ -224,7 +230,7 @@ final class PinLockManager {
             return
         case .ask:
             if mode == .forget { try await removeForget(api: service.apiClient) }
-            try keychain.storeSecret(try await Self.makeCheck(pin), for: Item.pinCheck)
+            try keychain.storeSecret(try await Self.makeCheck(pin, keychain: keychain), for: Item.pinCheck)
         case .forget:
             let api = service.apiClient
             do {
@@ -292,10 +298,10 @@ final class PinLockManager {
             hasDistressPin = false
             return
         }
-        if mode == .ask, await Self.matches(pin, check: try? keychain.loadSecret(for: Item.pinCheck)) {
+        if mode == .ask, await Self.matches(pin, check: try? keychain.loadSecret(for: Item.pinCheck), keychain: keychain) {
             throw SetupError.sameAsDistress
         }
-        try keychain.storeSecret(try await Self.makeCheck(pin), for: Item.distressCheck)
+        try keychain.storeSecret(try await Self.makeCheck(pin, keychain: keychain), for: Item.distressCheck)
         hasDistressPin = true
     }
 
@@ -306,18 +312,43 @@ final class PinLockManager {
 
     // MARK: - On-device checks
 
-    private static func makeCheck(_ pin: String) async throws -> Data {
+    /// 2 ‖ salt ‖ tag: PBKDF2 of the PIN, then a key agreement inside this
+    /// iPhone's Secure Enclave (KeychainSecureStore.pinCheckTag), so a copy of
+    /// the Keychain or a backup can't be used to try PINs anywhere else.
+    private static let checkVersion: UInt8 = 2
+
+    private static func makeCheck(_ pin: String, keychain: KeychainSecureStore) async throws -> Data {
         let salt = PinLockCrypto.newSalt()
-        let digest = try await offMain { try PinLockCrypto.stretch(pin: pin, salt: salt) }
-        return salt + digest
+        let tag = try await offMain {
+            try keychain.pinCheckTag(try PinLockCrypto.stretch(pin: pin, salt: salt))
+        }
+        return Data([checkVersion]) + salt + tag
     }
 
-    private static func matches(_ pin: String, check: Data?) async -> Bool {
-        guard let check, check.count == PinLockCrypto.saltSize + 32 else { return false }
-        let salt = Data(check.prefix(PinLockCrypto.saltSize))
-        let expected = Data(check.suffix(32))
-        guard let digest = try? await offMain({ try PinLockCrypto.stretch(pin: pin, salt: salt) }) else { return false }
-        return PinLockCrypto.equal(digest, expected)
+    /// salt ‖ PBKDF2(PIN), from before checks were tied to the enclave. Still
+    /// accepted; the "ask" PIN's is replaced on its next correct entry, the
+    /// distress PIN's when it's set again.
+    private static func isOlderCheck(_ check: Data) -> Bool { check.count == PinLockCrypto.saltSize + 32 }
+
+    private static func matches(_ pin: String, check: Data?, keychain: KeychainSecureStore) async -> Bool {
+        guard let check else { return false }
+        if isOlderCheck(check) {
+            let salt = Data(check.prefix(PinLockCrypto.saltSize))
+            guard let digest = try? await offMain({ try PinLockCrypto.stretch(pin: pin, salt: salt) }) else { return false }
+            return PinLockCrypto.equal(digest, Data(check.suffix(32)))
+        }
+        guard check.count == 1 + PinLockCrypto.saltSize + 32, check.first == checkVersion else { return false }
+        let salt = Data(check.dropFirst().prefix(PinLockCrypto.saltSize))
+        guard let tag = try? await offMain({
+            try keychain.pinCheckTag(try PinLockCrypto.stretch(pin: pin, salt: salt))
+        }) else { return false }
+        return PinLockCrypto.equal(tag, Data(check.suffix(32)))
+    }
+
+    /// Whether the distress PIN's check predates the enclave (set it again).
+    var distressPinNeedsRenewal: Bool {
+        guard let check = try? keychain.loadSecret(for: Item.distressCheck) else { return false }
+        return Self.isOlderCheck(check)
     }
 
     /// PBKDF2's 600k rounds take a few tenths of a second: not on the main thread.

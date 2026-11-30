@@ -69,8 +69,14 @@ behind the existing Panic Mode PIN stays as it is.
 
 ### Distress PIN
 
-- Verified **on device first** (its own Argon2id hash), before any relay call,
-  so it works offline and leaks nothing to the relay about which PIN was used.
+- Verified **on device first**, before any relay call, so it works offline and
+  leaks nothing to the relay about which PIN was used. The check (like the
+  "ask" mode PIN's) is version 2 ‖ salt ‖ tag, where tag needs PBKDF2 of the
+  PIN and then a key agreement with a Secure Enclave key that never leaves
+  this iPhone (`SecureStorage/PinCheck.swift`). A copy of the Keychain or a
+  backup can't be used to try PINs elsewhere, so it can't reveal which PIN
+  erases. Older checks (salt ‖ PBKDF2) still work; the ask PIN's is replaced
+  on its next correct entry, and Settings asks for the distress PIN again.
 - On match: relay DELETE of k_d, emergency wipe to all linked devices, local
   wipe (`AppModel.signOut` path + `wipeLocalFiles`, Panic Mode `wipe()`), land
   on the sign-up screen. Offline: wipe locally now, queue the relay calls.

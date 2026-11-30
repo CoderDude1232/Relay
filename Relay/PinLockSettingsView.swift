@@ -58,7 +58,11 @@ struct PinLockSettingsView: View {
             } header: {
                 Text("Distress PIN")
             } footer: {
-                Text("Typing it instead of your PIN erases Relay on all your devices and shows the sign-up screen, as if Relay was never used.")
+                if manager.hasDistressPin && manager.distressPinNeedsRenewal {
+                    Text("Typing it instead of your PIN erases Relay on all your devices and shows the sign-up screen, as if Relay was never used.\n\nSet your distress PIN again: it was saved before Relay tied PIN checks to this iPhone, so a copy of this phone's data could reveal it.")
+                } else {
+                    Text("Typing it instead of your PIN erases Relay on all your devices and shows the sign-up screen, as if Relay was never used.")
+                }
             }
             if let error {
                 Section { Text(error).foregroundStyle(.red) }
