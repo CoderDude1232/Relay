@@ -144,6 +144,13 @@ public enum RecentChatsStore {
               let sealed = try? AES.GCM.seal(plaintext, using: SymmetricKey(data: key)).combined
         else { return }
         try? sealed.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        // Its key never leaves this device, so a backed-up copy is only
+        // ciphertext nobody can open: keep it out of backups. (An atomic
+        // write makes a new file, so this is set every time.)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var excluded = url
+        try? excluded.setResourceValues(values)
     }
 
     private static func keyQuery() -> [String: Any] {

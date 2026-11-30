@@ -1521,6 +1521,23 @@ final class AppModel {
     }
 
     /// In the App Group container so the NSE can share it.
+    /// The database and cached attachments stay out of iCloud and computer
+    /// backups. Their key never leaves this iPhone (Keychain, ThisDeviceOnly),
+    /// so a backed-up copy could never be opened anyway; it would only carry
+    /// ciphertext of every message off the phone. Set at each launch, since
+    /// a restore or migration can clear it.
+    static func excludeMessageDataFromBackup() {
+        var urls = [databaseURL()]
+        if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId) {
+            urls.append(container.appendingPathComponent("attachments", isDirectory: true))
+        }
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        for var url in urls where FileManager.default.fileExists(atPath: url.path) {
+            try? url.setResourceValues(values)
+        }
+    }
+
     private static func databaseURL(suffix: String = "") -> URL {
         let container = FileManager.default
             .containerURL(forSecurityApplicationGroupIdentifier: appGroupId)
@@ -1566,6 +1583,7 @@ final class AppModel {
                 cont.resume(with: Result { try SecureStore(path: dbPath, keychain: kc) })
             }
         }
+        Self.excludeMessageDataFromBackup()
         return try MessagingService(
             credentials: credentials,
             serverURL: serverURL,
