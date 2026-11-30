@@ -59,9 +59,8 @@ struct PinLockView: View {
             // The same softened theme as the chat list, so the glass keys
             // have colour to pick up; plain when there's no wallpaper.
             appearance.pageBackground.ignoresSafeArea()
-            // The theme's colour, or purple when none was picked (the
-            // default accent is pink).
-            PinGlow(tint: appearance.bubbleTintHex == nil ? PinGlow.defaultTint : appearance.bubbleTint)
+            // The theme's colour: Relay pink unless another was picked.
+            PinGlow(tint: appearance.bubbleTint)
             VStack(spacing: 0) {
                 Spacer(minLength: 20)
                 Image(systemName: "lock.fill")
@@ -223,7 +222,6 @@ private extension View {
 /// enough for the glass to catch, far quieter than the onboarding gradient.
 /// Still with Reduce Motion.
 private struct PinGlow: View {
-    static let defaultTint = Color(red: 0.55, green: 0.36, blue: 1.0)
     let tint: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
