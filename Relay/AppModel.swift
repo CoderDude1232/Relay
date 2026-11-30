@@ -13,7 +13,6 @@ import UserNotifications
 import CoreSpotlight
 import Intents
 import Observation
-import OSLog
 import RelayCore
 import RelayKit
 import UIKit
@@ -221,8 +220,8 @@ final class AppModel {
             publishDeviceAuthorizationKeyIfReady()
             publishAccessKeyIfReady()
         } catch {
-            Logger(subsystem: "app.relaymsg", category: "account")
-                .error("boot failed: \(PrivacyRedactor.error(error))")
+            RelayLog("account")
+                .error("boot failed: \(error)")
             phase = .failed("Relay couldn't open the encrypted storage on this device. This can happen right after a restart, before the device has been unlocked — unlock it and try again.")
         }
     }
@@ -234,7 +233,7 @@ final class AppModel {
     private func keepRegisteredDeviceAuthKey(_ service: MessagingService) async {
         let keychain = self.keychain
         guard let candidates = try? keychain.deviceAuthorizationPublicKeyCandidates(), candidates.count > 1 else { return }
-        let log = Logger(subsystem: "app.relaymsg", category: "account")
+        let log = RelayLog("account")
         for publicKey in candidates {
             let probe = RelayAPIClient(
                 baseURL: service.serverURL, credentials: service.credentials,
@@ -473,8 +472,8 @@ final class AppModel {
                     publishedAccessKey = true
                     return
                 } catch {
-                    Logger(subsystem: "app.relaymsg", category: "account")
-                        .error("access key upload failed (attempt \(attempt)): \(PrivacyRedactor.error(error))")
+                    RelayLog("account")
+                        .error("access key upload failed (attempt \(attempt)): \(error)")
                     try? await Task.sleep(for: .seconds(2 * attempt))
                 }
             }
@@ -658,9 +657,12 @@ final class AppModel {
 
     func cancelPasskeyAutoFill() { passkeys.cancel() }
 
-    struct UsernameTakenError: LocalizedError {
+    /// Shown to the user with the name; logged (via `description`) without it.
+    struct UsernameTakenError: LocalizedError, CustomStringConvertible {
         let name: String
-        var errorDescription: String? { "@\(name) is already taken." }
+        var hint = ""
+        var errorDescription: String? { "@\(name) is already taken.\(hint)" }
+        var description: String { "UsernameTakenError" }
     }
 
     /// Creates an account with no email: a username and a passkey. A recovery
@@ -1012,11 +1014,7 @@ final class AppModel {
         do {
             try await service.apiClient.updateUsername(newUsername)
         } catch RelayAPIError.http(409, _) {
-            struct TakenError: LocalizedError {
-                let name: String
-                var errorDescription: String? { "@\(name) is already taken." }
-            }
-            throw TakenError(name: newUsername)
+            throw UsernameTakenError(name: newUsername)
         }
         // Recipients read our username from the sender certificate.
         service.invalidateSenderCertificate()
@@ -1081,11 +1079,7 @@ final class AppModel {
             }
             credentials = try await api.register(username: username, supabaseAccessToken: supabaseAccessToken, password: password, accountPassword: proof)
         } catch RelayAPIError.http(status: 409, _) {
-            struct TakenError: LocalizedError {
-                let name: String
-                var errorDescription: String? { "@\(name) is already taken. Choose a different username." }
-            }
-            throw TakenError(name: username)
+            throw UsernameTakenError(name: username, hint: " Choose a different username.")
         } catch {
             throw SetupError(step: "Create relay account (\(serverURL.host ?? serverURL.absoluteString))", underlying: error)
         }

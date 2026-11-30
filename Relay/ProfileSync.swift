@@ -24,13 +24,12 @@
 import CryptoKit
 import Foundation
 import LibSignalClient
-import OSLog
 import RelayKit
 import SecureStorage
 import SwiftProtobuf
 import UIKit
 
-private let profileLog = Logger(subsystem: "app.relaymsg", category: "profiles")
+private let profileLog = RelayLog("profiles")
 
 extension MessagingService {
     static let myProfileKeyKV = "me:profileKey"
@@ -189,7 +188,7 @@ extension MessagingService {
             await rotateMyProfileKey()
             rotatingAfterRefusal = false
         } catch {
-            profileLog.error("profile upload failed: \(PrivacyRedactor.error(error), privacy: .public)")
+            profileLog.error("profile upload failed: \(error)")
         }
     }
 
@@ -235,7 +234,7 @@ extension MessagingService {
                     return
                 }
                 await applyFetchedProfile(profile, account: account)
-                profileLog.info("fetched a contact's profile (photo: \(!profile.avatarJpeg.isEmpty, privacy: .public))")
+                profileLog.info("fetched a contact's profile (photo: \(!profile.avatarJpeg.isEmpty))")
                 setProfileKV(Self.peerProfileETagKV(account), newETag.map { Data($0.utf8) })
             }
         } catch {
