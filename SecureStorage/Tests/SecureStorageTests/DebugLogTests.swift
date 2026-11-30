@@ -76,7 +76,7 @@ struct DebugLogStoreTests {
 
 struct DebugLogSinkTests {
     @Test func linesBeforeAttachAreWrittenOnAttach() throws {
-        let sink = DebugLog()
+        let sink = DebugLog(enabled: true)
         sink.record(entry("early"))
         #expect(sink.entries().map(\.message) == ["early"])
         let store = try makeStore().debugLog
@@ -87,7 +87,7 @@ struct DebugLogSinkTests {
     }
 
     @Test func detachStopsWritingAndDropsPending() throws {
-        let sink = DebugLog()
+        let sink = DebugLog(enabled: true)
         let store = try makeStore().debugLog
         sink.attach(store)
         sink.record(entry("kept"))
@@ -98,8 +98,42 @@ struct DebugLogSinkTests {
         #expect(sink.entries().isEmpty)
     }
 
-    @Test func linesBetweenAccountsReachNeitherLog() throws {
+    @Test func offKeepsNothingAndEmptiesTheTable() throws {
+        let sink = DebugLog(enabled: true)
+        let store = try makeStore().debugLog
+        sink.attach(store)
+        sink.record(entry("before"))
+        #expect(sink.entries().map(\.message) == ["before"])
+        sink.setEnabled(false)
+        #expect(try store.entries().isEmpty)
+        sink.record(entry("while off"))
+        #expect(sink.entries().isEmpty)
+        #expect(try store.entries().isEmpty)
+        #expect(sink.tag(peer: "a") == "c-?")
+    }
+
+    @Test func attachingWhileOffEmptiesAnOldLog() throws {
+        let store = try makeStore().debugLog
+        try store.append([entry("from when it was on")])
+        let sink = DebugLog(enabled: false)
+        sink.attach(store)
+        #expect(try store.entries().isEmpty)
+    }
+
+    @Test func undecidedBuffersWithoutWriting() throws {
         let sink = DebugLog()
+        let store = try makeStore().debugLog
+        sink.record(entry("launch"))
+        sink.attach(store)
+        sink.record(entry("booted"))
+        _ = sink.entries()
+        #expect(try store.entries().isEmpty)
+        sink.setEnabled(true)
+        #expect(try store.entries().map(\.message) == ["launch", "booted"])
+    }
+
+    @Test func linesBetweenAccountsReachNeitherLog() throws {
+        let sink = DebugLog(enabled: true)
         let first = try makeStore().debugLog
         sink.attach(first)
         sink.record(entry("first account"))
@@ -120,7 +154,7 @@ struct DebugLogSinkTests {
     }
 
     @Test func tagsAreStablePerSaltAndShort() throws {
-        let sink = DebugLog()
+        let sink = DebugLog(enabled: true)
         #expect(sink.tag(peer: "a") == "c-?")
         let store = try makeStore().debugLog
         sink.attach(store)
@@ -132,7 +166,7 @@ struct DebugLogSinkTests {
         #expect(sink.tag(key: Data([1, 2, 3])).hasPrefix("k-"))
 
         // Another install (another salt) tags the same account differently.
-        let other = DebugLog()
+        let other = DebugLog(enabled: true)
         other.attach(try makeStore().debugLog)
         #expect(other.tag(peer: "123e4567-e89b-12d3-a456-426614174000") != tag)
 
@@ -142,7 +176,7 @@ struct DebugLogSinkTests {
     }
 
     @Test func exportHasHeaderLegendAndLines() throws {
-        let sink = DebugLog()
+        let sink = DebugLog(enabled: true)
         sink.attach(try makeStore().debugLog)
         let date = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 86_400).rounded(.down) * 86_400)
         sink.record(DebugLogEntry(date: date, level: .error, category: "safety", message: "blocked"))
@@ -209,6 +243,7 @@ struct RelayLogMessageTests {
 struct IdentityLoggingTests {
     @Test func keyChangeIsLoggedWithTagsNotTheAccount() throws {
         let storage = try makeStore()
+        DebugLog.shared.setEnabled(true)
         DebugLog.shared.attach(storage.debugLog)
         defer { DebugLog.shared.detach() }
 

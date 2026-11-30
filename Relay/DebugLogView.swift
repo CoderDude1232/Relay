@@ -7,14 +7,55 @@
 //
 
 import SecureStorage
+import StoreKit
 import SwiftUI
 import UniformTypeIdentifiers
+
+/// Whether this iPhone keeps a debug log. Off unless the user turns it on,
+/// except in TestFlight (and debug) builds, where testers get one ready for
+/// their bug reports. Kept per device; sign-out resets it to the default.
+nonisolated enum DebugLogSetting {
+    private static let key = "relay.debugLog.enabled"
+
+    static var userChoice: Bool? { UserDefaults.standard.object(forKey: key) as? Bool }
+
+    /// At launch, before the database opens.
+    static func apply() async {
+        let on: Bool
+        if let userChoice {
+            on = userChoice
+        } else {
+            on = await isTestBuild()
+        }
+        DebugLog.shared.setEnabled(on)
+    }
+
+    static func set(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: key)
+        DebugLog.shared.setEnabled(on)
+    }
+
+    static func isTestBuild() async -> Bool {
+        #if DEBUG
+        return true
+        #else
+        // TestFlight installs are signed for the sandbox environment.
+        switch try? await AppTransaction.shared {
+        case .verified(let transaction), .unverified(let transaction, _):
+            return transaction.environment == .sandbox
+        case nil:
+            return false
+        }
+        #endif
+    }
+}
 
 struct DebugLogView: View {
     let appVersion: String
 
     @State private var entries: [DebugLogEntry] = []
     @State private var confirmClear = false
+    @State private var isOn = false
 
     private var lineCount: Int { entries.count }
 
@@ -26,28 +67,44 @@ struct DebugLogView: View {
                     .settingsBareRow()
             }
             Section {
-                ShareLink(item: DebugLogFile(header: Self.header(appVersion: appVersion), entries: entries),
-                          preview: SharePreview("Relay debug log")) {
-                    SettingsNavRow(systemName: "square.and.arrow.up", color: .blue, title: "Share Debug Log")
+                Toggle(isOn: Binding(get: { isOn }, set: { on in
+                    isOn = on
+                    Task.detached { DebugLogSetting.set(on) }
+                    if !on { entries = [] }
+                })) {
+                    HStack(spacing: 14) {
+                        SettingsIcon(systemName: "record.circle", color: .gray)
+                        Text("Keep Debug Log")
+                    }
                 }
-                .tint(.primary)
-                .disabled(lineCount == 0)
-                NavigationLink {
-                    DebugLogPreview(entries: entries)
-                } label: {
-                    SettingsNavRow(systemName: "doc.text.magnifyingglass", color: .gray, title: "View Log")
-                }
-                .disabled(lineCount == 0)
             } footer: {
-                Text(lineCount == 0
-                     ? "Nothing logged yet."
-                     : "\(lineCount) \(lineCount == 1 ? "line" : "lines") from the last 7 days.")
+                Text("Off unless you turn it on (on by default in TestFlight builds). Turning it off deletes the log.")
             }
-            Section {
-                Button("Clear Debug Log", role: .destructive) { confirmClear = true }
+            if isOn {
+                Section {
+                    ShareLink(item: DebugLogFile(header: Self.header(appVersion: appVersion), entries: entries),
+                              preview: SharePreview("Relay debug log")) {
+                        SettingsNavRow(systemName: "square.and.arrow.up", color: .blue, title: "Share Debug Log")
+                    }
+                    .tint(.primary)
                     .disabled(lineCount == 0)
-            } footer: {
-                Text("The log never includes messages, names, usernames, account IDs, file names or addresses. Contacts and keys show up only as short codes that mean nothing outside this log. It's kept in Relay's encrypted database for 7 days, is locked away with your messages when Relay forgets them on lock, and is erased when you sign out.")
+                    NavigationLink {
+                        DebugLogPreview(entries: entries)
+                    } label: {
+                        SettingsNavRow(systemName: "doc.text.magnifyingglass", color: .gray, title: "View Log")
+                    }
+                    .disabled(lineCount == 0)
+                } footer: {
+                    Text(lineCount == 0
+                         ? "Nothing logged yet."
+                         : "\(lineCount) \(lineCount == 1 ? "line" : "lines") from the last 7 days.")
+                }
+                Section {
+                    Button("Clear Debug Log", role: .destructive) { confirmClear = true }
+                        .disabled(lineCount == 0)
+                } footer: {
+                    Text("The log never includes messages, names, usernames, account IDs, file names or addresses. Contacts and keys show up only as short codes that mean nothing outside this log. It's kept in Relay's encrypted database for 7 days, is locked away with your messages while Relay is locked, and is erased when you sign out.")
+                }
             }
         }
         .modifier(ThemedPageBackground())
@@ -64,6 +121,11 @@ struct DebugLogView: View {
 
     /// Off the main thread: it waits on the database.
     private func reload() async {
+        if let choice = DebugLogSetting.userChoice {
+            isOn = choice
+        } else {
+            isOn = await DebugLogSetting.isTestBuild()
+        }
         entries = await Task.detached { DebugLog.shared.entries() }.value
     }
 

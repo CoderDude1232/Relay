@@ -135,6 +135,10 @@ public final class DebugLogStore: @unchecked Sendable {
 /// before the first database is attached, wait in memory. Once one has been
 /// detached (lock, sign-out, wipe), lines are dropped until the next attach,
 /// so nothing from one account's session lands in another account's log.
+///
+/// The log is opt-in (`setEnabled`). Until the app decides, lines wait in
+/// memory and nothing is written; while it's off, nothing is kept and the
+/// table is emptied, including when a database is attached.
 public final class DebugLog: @unchecked Sendable {
     public static let shared = DebugLog()
     static let pendingLimit = 300
@@ -146,18 +150,41 @@ public final class DebugLog: @unchecked Sendable {
     private var pending: [DebugLogEntry] = []
     private var flushScheduled = false
     private var buffersUntilAttach = true
+    /// Nil until the app applies the user's setting.
+    private var enabled: Bool?
 
     // Read synchronously by `tag`, so behind a lock instead.
     private let tagLock = NSLock()
     private var tagKey: SymmetricKey?
 
-    init() {}
+    init(enabled: Bool? = nil) {
+        self.enabled = enabled
+    }
 
     public func attach(_ store: DebugLogStore) {
         queue.sync {
             self.store = store
             buffersUntilAttach = false
-            setTagKey(salt: try? store.tagSalt())
+            applyEnabled()
+        }
+    }
+
+    /// Turns the log on or off. Off empties it, here and in the database.
+    public func setEnabled(_ on: Bool) {
+        queue.sync {
+            enabled = on
+            applyEnabled()
+        }
+    }
+
+    /// On `queue`.
+    private func applyEnabled() {
+        if enabled == false {
+            pending = []
+            try? store?.clear()
+            setTagKey(salt: nil)
+        } else {
+            setTagKey(salt: try? store?.tagSalt())
             flush()
         }
     }
@@ -176,9 +203,9 @@ public final class DebugLog: @unchecked Sendable {
 
     public func record(_ entry: DebugLogEntry) {
         queue.async { [self] in
-            guard store != nil || buffersUntilAttach else { return }
+            guard enabled != false, store != nil || buffersUntilAttach else { return }
             pending.append(entry)
-            guard store != nil else {
+            guard store != nil, enabled == true else {
                 if pending.count > Self.pendingLimit { pending.removeFirst(pending.count - Self.pendingLimit) }
                 return
             }
@@ -195,6 +222,7 @@ public final class DebugLog: @unchecked Sendable {
     public func entries() -> [DebugLogEntry] {
         queue.sync {
             flush()
+            guard enabled != false else { return [] }
             guard let store else { return pending }
             return (try? store.entries()) ?? []
         }
@@ -257,7 +285,7 @@ public final class DebugLog: @unchecked Sendable {
     /// On `queue`.
     private func flush() {
         flushScheduled = false
-        guard let store, !pending.isEmpty else { return }
+        guard enabled == true, let store, !pending.isEmpty else { return }
         try? store.append(pending)
         pending = []
     }

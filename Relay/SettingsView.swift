@@ -1348,7 +1348,7 @@ private struct AboutSettingsView: View {
                     SettingsNavRow(systemName: "ladybug.fill", color: .gray, title: "Debug Log")
                 }
             } footer: {
-                Text("Share a log of recent problems with Relay's developers. It stays on this iPhone unless you share it.")
+                Text("An optional log of recent problems to share with Relay's developers. It stays on this iPhone unless you share it.")
             }
         }
         .modifier(ThemedPageBackground())
@@ -1433,7 +1433,7 @@ private struct DataRetentionView: View {
                 RetentionRow(
                     icon: "ladybug.fill", color: .gray,
                     title: "Debug Log",
-                    detail: "A log of errors and safety-number checks from the last 7 days, kept in the same encrypted database. It holds no messages, names, usernames or account IDs, and leaves your device only if you share it from About → Debug Log."
+                    detail: "Only if you turn it on in About → Debug Log (on by default in TestFlight builds): a log of errors and safety-number checks from the last 7 days, kept in the same encrypted database. It holds no messages, names, usernames, account IDs, file names or addresses, and leaves your device only if you share it."
                 )
                 RetentionRow(
                     icon: "clock.arrow.2.circlepath", color: .red,
