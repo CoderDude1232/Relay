@@ -199,6 +199,12 @@ final class AppModel {
                 phase = .pinLocked
                 return
             }
+            // "Ask" mode: nothing opens until the PIN is entered (every launch
+            // starts locked), so a background launch leaves the database shut.
+            if PinLockManager.shared.mode == .ask, PinLockManager.shared.isLocked {
+                phase = .pinLocked
+                return
+            }
             let service = try await makeService(
                 credentials: RelayCredentials(
                     accountId: saved.accountId,
@@ -1446,6 +1452,22 @@ final class AppModel {
     func lockForPin() throws {
         // Checked first: never stop the app over a key it can't forget safely.
         guard try keychain.hasSealedDatabaseKey() else { throw PinLockError.notSealed }
+        closeForLock()
+        try keychain.forgetDatabaseKey()
+        clearPlaintextCopies()
+    }
+
+    /// "Ask" mode locking: the database closes and nothing readable is left
+    /// outside it or in memory, but the key stays, so the right PIN opens it
+    /// again without the relay. (A full extraction of an unlocked phone can
+    /// still use the key; only Forget mode stops that.)
+    func lockForAsk() {
+        closeForLock()
+        clearPlaintextCopies()
+    }
+
+    /// Stops the service and closes the database behind the PIN screen.
+    private func closeForLock() {
         if case .ready(let service) = phase {
             service.shutDown()
             // enterBackground only waits on a ready service, and this one no
@@ -1459,8 +1481,6 @@ final class AppModel {
         }
         VoicePlaybackCenter.shared.stop()
         phase = .pinLocked
-        try keychain.forgetDatabaseKey()
-        clearPlaintextCopies()
     }
 
     /// The right PIN put the key back: open the database as at launch.

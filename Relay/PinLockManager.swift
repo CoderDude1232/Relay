@@ -93,6 +93,8 @@ final class PinLockManager {
                 // No sealed copy to come back from: never delete the key then.
                 return
             }
+        } else if mode == .ask, model.isReady {
+            model.lockForAsk()
         }
         isLocked = true
     }
@@ -109,7 +111,11 @@ final class PinLockManager {
             isLocked = false
             return .unlocked
         case .ask:
-            return await unlockAsk(pin)
+            let result = await unlockAsk(pin)
+            if result == .unlocked, case .pinLocked = model.phase {
+                await model.unlockedByPin()
+            }
+            return result
         case .forget:
             return await unlockForget(pin, model: model)
         }
