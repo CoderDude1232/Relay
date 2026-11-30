@@ -33,7 +33,7 @@ final class PinLockShield {
         // Above the app-switcher blur and the Face ID lock.
         window.windowLevel = .alert + 2
         let host = UIHostingController(rootView: PinLockView().environment(model))
-        host.view.backgroundColor = .black
+        host.view.backgroundColor = .systemBackground
         host.view.accessibilityViewIsModal = true
         window.rootViewController = host
         window.isHidden = false
@@ -48,34 +48,40 @@ struct PinLockView: View {
     @State private var working = false
     @State private var shake = 0
     @State private var waitUntil: Date?
+    /// The user's theme (wallpaper or gradient), behind the glass keys.
+    @State private var appearance = ChatAppearance()
 
     private static let maxDigits = 8
     private static let minDigits = 4
 
     var body: some View {
         ZStack {
-            BackgroundGradient()
+            // The same softened theme as the chat list, so the glass keys
+            // have colour to pick up; plain when there's no wallpaper.
+            appearance.pageBackground.ignoresSafeArea()
+            // The theme's colour, or purple when none was picked (the
+            // default accent is pink).
+            PinGlow(tint: appearance.bubbleTintHex == nil ? PinGlow.defaultTint : appearance.bubbleTint)
             VStack(spacing: 0) {
                 Spacer(minLength: 20)
-                Image("RelayLogo")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 120)
-                    .accessibilityLabel("Relay")
-                Text("Enter your Relay PIN")
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 28, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text("Enter your PIN")
                     .font(.title3.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.top, 28)
+                    .foregroundStyle(.primary)
+                    .padding(.top, 16)
                 dots
                     .padding(.top, 22)
                     .modifier(Shake(animatableData: CGFloat(shake)))
                 Group {
                     if working {
-                        ProgressView().tint(.white)
+                        ProgressView()
                     } else if let message {
                         Text(message)
                             .font(.footnote)
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                     } else {
                         Text(" ").font(.footnote)
@@ -90,7 +96,6 @@ struct PinLockView: View {
             }
             .frame(maxWidth: 420)
         }
-        .environment(\.colorScheme, .dark)
         .disabled(working)
     }
 
@@ -98,8 +103,8 @@ struct PinLockView: View {
         HStack(spacing: 16) {
             ForEach(0..<max(Self.minDigits, pin.count), id: \.self) { i in
                 Circle()
-                    .fill(i < pin.count ? Color.white : Color.clear)
-                    .overlay { Circle().strokeBorder(.white.opacity(0.7), lineWidth: 1.5) }
+                    .fill(i < pin.count ? Color.primary : Color.clear)
+                    .overlay { Circle().strokeBorder(Color.primary.opacity(i < pin.count ? 1 : 0.35), lineWidth: 1.5) }
                     .frame(width: 13, height: 13)
             }
         }
@@ -109,6 +114,7 @@ struct PinLockView: View {
     }
 
     private var keypad: some View {
+        GlassContainer {
         VStack(spacing: 18) {
             ForEach([["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]], id: \.self) { row in
                 HStack(spacing: 26) { ForEach(row, id: \.self) { digitKey($0) } }
@@ -117,7 +123,7 @@ struct PinLockView: View {
                 Button { pin.removeLast() } label: {
                     Image(systemName: "delete.left")
                         .font(.title2)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                         .frame(width: 76, height: 76)
                 }
                 .disabled(pin.isEmpty)
@@ -127,13 +133,15 @@ struct PinLockView: View {
                 Button { submit() } label: {
                     Image(systemName: "arrow.right")
                         .font(.title2.weight(.semibold))
-                        .foregroundStyle(canSubmit ? Color.black : .white.opacity(0.4))
+                        .foregroundStyle(canSubmit ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
                         .frame(width: 76, height: 76)
-                        .background(canSubmit ? Color.white : Color.white.opacity(0.1), in: .circle)
+                        .pinKeyGlass()
                 }
+                .buttonStyle(.plain)
                 .disabled(!canSubmit)
                 .accessibilityLabel("Unlock")
             }
+        }
         }
     }
 
@@ -146,11 +154,12 @@ struct PinLockView: View {
             if message != nil, waitUntil == nil { message = nil }
         } label: {
             Text(digit)
-                .font(.system(size: 32, weight: .regular, design: .rounded))
-                .foregroundStyle(.white)
+                .font(.system(size: 30, weight: .regular))
+                .foregroundStyle(.primary)
                 .frame(width: 76, height: 76)
-                .background(.white.opacity(0.12), in: .circle)
+                .pinKeyGlass()
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(digit)
     }
 
@@ -195,6 +204,58 @@ struct PinLockView: View {
         let seconds = Int(date.timeIntervalSinceNow.rounded(.up))
         return seconds >= 60 ? "Too many tries. Try again in \(seconds / 60 + 1) minutes."
             : "Too many tries. Try again in \(max(seconds, 1)) seconds."
+    }
+}
+
+private extension View {
+    /// A round Liquid Glass key that reacts to touch (material on older iOS).
+    @ViewBuilder
+    func pinKeyGlass() -> some View {
+        if #available(iOS 26.0, *) {
+            glassEffect(.regular.interactive(), in: .circle)
+        } else {
+            background(.ultraThinMaterial, in: .circle)
+        }
+    }
+}
+
+/// Two faint, slowly drifting patches of the theme's colour behind the keys:
+/// enough for the glass to catch, far quieter than the onboarding gradient.
+/// Still with Reduce Motion.
+private struct PinGlow: View {
+    static let defaultTint = Color(red: 0.55, green: 0.36, blue: 1.0)
+    let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
+            let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
+            GeometryReader { geo in
+                let size = geo.size
+                let strength = colorScheme == .dark ? 0.34 : 0.22
+                ZStack {
+                    blob(tint.opacity(strength),
+                         at: CGPoint(x: 0.28 + 0.10 * sin(t / 7), y: 0.30 + 0.07 * cos(t / 9)),
+                         radius: 0.95, in: size)
+                    blob(tint.opacity(strength * 0.8),
+                         at: CGPoint(x: 0.74 + 0.09 * cos(t / 8), y: 0.66 + 0.08 * sin(t / 6)),
+                         radius: 1.05, in: size)
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func blob(_ color: Color, at point: CGPoint, radius: CGFloat, in size: CGSize) -> some View {
+        let diameter = radius * size.width
+        return Circle()
+            .fill(RadialGradient(colors: [color, color.opacity(0)], center: .center,
+                                 startRadius: 0, endRadius: diameter / 2))
+            .frame(width: diameter, height: diameter)
+            .position(x: point.x * size.width, y: point.y * size.height)
     }
 }
 
