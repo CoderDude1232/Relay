@@ -1391,11 +1391,8 @@ final class MessagingService {
         // Undo Send: the bubble shows at once, but nothing leaves the phone
         // until the window has passed.
         if Self.undoSendEnabled {
-            undoableSend = UndoableSend(messageId: localId, conversationId: conversationId,
-                                        deadline: Date().addingTimeInterval(Self.undoSendSeconds))
-            try? await Task.sleep(for: .seconds(Self.undoSendSeconds))
-            if undoableSend?.messageId == localId { undoableSend = nil }
-            if undoneSends.remove(localId) != nil { return }
+            guard await outbox.holdForUndo(messageId: localId, conversationId: conversationId,
+                                           seconds: Self.undoSendSeconds) else { return }
         }
         // Opt-in random send delay (cover traffic).
         await applySendJitter()
@@ -1411,23 +1408,16 @@ final class MessagingService {
     static let undoSendSeconds = 5.0
     static var undoSendEnabled: Bool { UserDefaults.standard.bool(forKey: undoSendKey) }
 
-    struct UndoableSend: Equatable {
-        let messageId: String
-        let conversationId: String
-        let deadline: Date
-    }
+    typealias UndoableSend = Outbox.UndoableSend
 
     /// The message still inside its undo window, if any.
-    private(set) var undoableSend: UndoableSend?
-    private var undoneSends: Set<String> = []
+    var undoableSend: UndoableSend? { outbox.undoableSend }
 
     /// Takes the message back before it goes out. Returns false if it
     /// already went.
     @discardableResult
     func undoSend(_ messageId: String) -> Bool {
-        guard let pending = undoableSend, pending.messageId == messageId, pending.deadline > Date() else { return false }
-        undoableSend = nil
-        undoneSends.insert(messageId)
+        guard let pending = outbox.takeBack(messageId) else { return false }
         if let message = (try? storage.messages.messages(in: pending.conversationId, limit: 50))?
             .first(where: { $0.id == messageId }) {
             for attachment in message.attachments { stagedUploads.removeValue(forKey: attachment.id)?.cancel() }
@@ -2337,48 +2327,23 @@ final class MessagingService {
 
     // MARK: - Scheduled messages
 
-    struct ScheduledMessage: Codable, Identifiable {
-        let id: String
-        let conversationId: String
-        let body: String
-        let scheduledAt: Double  // Unix timestamp (seconds)
-    }
+    /// Kept in the Outbox's queue.
+    typealias ScheduledMessage = ScheduledSend
 
     func scheduleMessage(_ body: String, in conversationId: String, at date: Date) {
-        let msg = ScheduledMessage(
-            id: UUID().uuidString,
-            conversationId: conversationId,
-            body: body,
-            scheduledAt: date.timeIntervalSince1970
-        )
-        guard let data = try? JSONEncoder().encode(msg) else { return }
-        try? storage.database.run(
-            "INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
-            [.text("sched:\(msg.id)"), .blob(data)]
-        )
+        outbox.schedule(body, in: conversationId, at: date)
     }
 
     func scheduledMessages() -> [ScheduledMessage] {
-        let rows = (try? storage.database.query(
-            "SELECT value FROM kv WHERE key LIKE 'sched:%'"
-        )) ?? []
-        return rows.compactMap { row -> ScheduledMessage? in
-            guard let data = row.first?.data else { return nil }
-            return try? JSONDecoder().decode(ScheduledMessage.self, from: data)
-        }.sorted { $0.scheduledAt < $1.scheduledAt }
+        outbox.scheduledMessages
     }
 
     func cancelScheduled(id: String) {
-        try? storage.database.run("DELETE FROM kv WHERE key = ?", [.text("sched:\(id)")])
+        outbox.cancelScheduled(id: id)
     }
 
     func flushDueScheduledMessages() async {
-        let now = Date().timeIntervalSince1970
-        let due = scheduledMessages().filter { $0.scheduledAt <= now }
-        for msg in due {
-            cancelScheduled(id: msg.id)
-            await sendMessage(msg.body, in: msg.conversationId)
-        }
+        await outbox.flushDueScheduled()
     }
 
     private func insertSystemLine(_ text: String, inGroup groupId: String) {

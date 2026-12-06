@@ -4,6 +4,7 @@
 //
 
 import SecureStorage
+import RelayCore
 import SwiftUI
 
 struct ScheduledMessagesView: View {
