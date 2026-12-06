@@ -369,6 +369,19 @@ struct DisplayNameTests {
         #expect(facts == ConversationFacts(isRequest: true, hidesPreviews: true, disappears: true, title: "alice"))
         #expect(IncomingContext.conversationFacts("missing", in: store) == nil)
     }
+
+    /// Lock-screen titles use the nickname, as the app does. (The extension
+    /// used to read the nickname blob as text, so it never matched.)
+    @Test func lockScreenTitleUsesNickname() throws {
+        let store = try makeStore()
+        try store.database.run(
+            "INSERT INTO conversations (id, peer_account, peer_username, created_at) VALUES ('c1', 'acct', 'alice', 0)")
+        try store.database.run("INSERT INTO profiles (account_id, display_name) VALUES ('acct', 'Alice Smith')")
+        try store.database.run("INSERT INTO kv (key, value) VALUES ('nick:acct', ?)", [.blob(Data("Ally".utf8))])
+        let ctx = context(chats: ["c1": try #require(IncomingContext.conversationFacts("c1", in: store))])
+        let decision = IncomingPolicy.decide(message("hi", from: "acct"), context: ctx)
+        #expect(decision.alert?.title == "Ally")
+    }
 }
 
 // MARK: - Store
