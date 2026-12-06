@@ -123,10 +123,11 @@ public protocol OutboxMessageSource: AnyObject {
 /// The encrypted kv table.
 @MainActor
 public protocol OutboxStorage: AnyObject {
-    func data(forKey key: String) -> Data?
+    /// nil only when the key is absent; a failed read throws.
+    func data(forKey key: String) throws -> Data?
     /// nil deletes.
     func setData(_ data: Data?, forKey key: String)
-    func keys(withPrefix prefix: String) -> [String]
+    func keys(withPrefix prefix: String) throws -> [String]
 }
 
 /// `OutboxStorage` over the SQLCipher `kv` table.
@@ -138,8 +139,8 @@ public final class DatabaseOutboxStorage: OutboxStorage {
         self.database = database
     }
 
-    public func data(forKey key: String) -> Data? {
-        (try? database.query("SELECT value FROM kv WHERE key = ?", [.text(key)]).first?.first?.data) ?? nil
+    public func data(forKey key: String) throws -> Data? {
+        try database.query("SELECT value FROM kv WHERE key = ?", [.text(key)]).first?.first?.data
     }
 
     public func setData(_ data: Data?, forKey key: String) {
@@ -150,9 +151,9 @@ public final class DatabaseOutboxStorage: OutboxStorage {
         }
     }
 
-    public func keys(withPrefix prefix: String) -> [String] {
-        let rows = (try? database.query("SELECT key FROM kv WHERE substr(key, 1, ?) = ?",
-                                        [.integer(Int64(prefix.count)), .text(prefix)])) ?? []
+    public func keys(withPrefix prefix: String) throws -> [String] {
+        let rows = try database.query("SELECT key FROM kv WHERE substr(key, 1, ?) = ?",
+                                      [.integer(Int64(prefix.count)), .text(prefix)])
         return rows.compactMap { $0.first?.string }
     }
 }

@@ -146,10 +146,34 @@ final class FakeMessages: OutboxMessageSource {
 @MainActor
 final class MemoryStorage: OutboxStorage {
     var values: [String: Data] = [:]
+    /// The next this-many reads throw, like SQLITE_BUSY.
+    var failingReads = 0
+    /// Reads of these keys throw, this many times each.
+    var failingKeys: [String: Int] = [:]
 
-    func data(forKey key: String) -> Data? { values[key] }
+    struct Busy: Error {}
+
+    func data(forKey key: String) throws -> Data? {
+        if let n = failingKeys[key], n > 0 {
+            failingKeys[key] = n - 1
+            throw Busy()
+        }
+        try failIfBusy()
+        return values[key]
+    }
+
     func setData(_ data: Data?, forKey key: String) { values[key] = data }
-    func keys(withPrefix prefix: String) -> [String] { values.keys.filter { $0.hasPrefix(prefix) }.sorted() }
+
+    func keys(withPrefix prefix: String) throws -> [String] {
+        try failIfBusy()
+        return values.keys.filter { $0.hasPrefix(prefix) }.sorted()
+    }
+
+    private func failIfBusy() throws {
+        guard failingReads > 0 else { return }
+        failingReads -= 1
+        throw Busy()
+    }
 
     func setJSON<T: Encodable>(_ value: T, forKey key: String) throws {
         values[key] = try JSONEncoder().encode(value)

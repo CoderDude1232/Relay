@@ -526,7 +526,7 @@ public final class Outbox {
     }
 
     private func loadStringArray(_ key: String) -> [String] {
-        storage.data(forKey: key).flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
+        (try? storage.data(forKey: key)).flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
     }
 
     private func saveStringArray(_ key: String, _ value: [String]) {

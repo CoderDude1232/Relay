@@ -181,6 +181,66 @@ struct OutboxTests {
         #expect(h.outbox.scheduledMessages.isEmpty)
     }
 
+    @Test func failedQueueReadDoesNotWipeIt() async throws {
+        let storage = MemoryStorage()
+        do {
+            let h = Harness(storage: storage)
+            h.outbox.schedule("first", in: "chat", at: Date().addingTimeInterval(3600))
+            h.messages.states["m1"] = OutgoingMessageState(timestamp: now, status: .sending)
+            h.addPeer("bob", [(1, "b1")])
+            h.relay.offline = ["b1"]
+            await #expect(throws: URLError.self) {
+                try await h.outbox.sendMessage(id: "m1", timestamp: now) { (text("hi", at: now), .peer("bob")) }
+            }
+        }
+        let saved = storage.values["outbox.queue"]
+        #expect(saved != nil)
+
+        // Relaunch while the database is busy: the load and the next access fail.
+        storage.failingReads = 2
+        let h = Harness(storage: storage)
+        h.outbox.schedule("second", in: "chat", at: Date().addingTimeInterval(7200))
+        #expect(storage.values["outbox.queue"] == saved)
+
+        // The next access loads it and replays the change made meanwhile.
+        #expect(h.outbox.scheduledMessages.map(\.body) == ["first", "second"])
+        #expect(h.outbox.pendingMessageIds == ["m1"])
+
+        // And it's saved: another relaunch still has both.
+        let again = Harness(storage: storage)
+        #expect(again.outbox.scheduledMessages.map(\.body) == ["first", "second"])
+        #expect(again.outbox.pendingMessageIds == ["m1"])
+    }
+
+    @Test func failedLegacyReadDoesNotDropLegacyState() throws {
+        let storage = MemoryStorage()
+        try storage.setJSON(["m1"], forKey: "send.pending")
+        storage.failingKeys["send.pending"] = 1   // the queue key is absent; the legacy read fails
+
+        let h = Harness(storage: storage)
+        #expect(storage.values["outbox.queue"] == nil)
+        #expect(storage.values["send.pending"] != nil)
+
+        #expect(h.outbox.pendingMessageIds == ["m1"])
+        #expect(storage.values["send.pending"] == nil)
+        #expect(storage.values["outbox.queue"] != nil)
+    }
+
+    @Test func unreadableQueueIsSetAsideNotMigratedOver() throws {
+        let storage = MemoryStorage()
+        let garbage = Data("not json".utf8)
+        storage.values["outbox.queue"] = garbage
+        try storage.setJSON(["m1"], forKey: "send.pending")
+
+        let h = Harness(storage: storage)
+
+        #expect(h.outbox.pendingMessageIds.isEmpty)
+        #expect(storage.values["send.pending"] != nil)
+        let aside = storage.values.filter { $0.key.hasPrefix("outbox.queue.unreadable.") }
+        #expect(aside.count == 1)
+        #expect(aside.first?.value == garbage)
+    }
+
     @Test func undoTakesBackAMessageInsideItsWindow() async {
         let h = Harness()
         async let proceeds = h.outbox.holdForUndo(messageId: "m1", conversationId: "chat", seconds: 0.3)
