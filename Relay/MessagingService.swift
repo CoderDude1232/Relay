@@ -36,7 +36,6 @@ nonisolated struct ProfileLink: Codable, Hashable, Identifiable {
 
 enum MessagingError: LocalizedError {
     case attachmentTooLarge
-    case recipientCannotReceivePrivately
 
     var errorDescription: String? {
         switch self {
@@ -44,8 +43,6 @@ enum MessagingError: LocalizedError {
             return Supporter.shared.hasAccountPerks
                 ? "Attachments can be up to 95 MB."
                 : "Attachments can be up to 25 MB. Relay Supporters can send up to 95 MB."
-        case .recipientCannotReceivePrivately:
-            return "This contact's app can't receive sealed messages, so it wasn't sent. Ask them to update Relay."
         }
     }
 }
@@ -95,27 +92,6 @@ extension Data {
 final class MessagingService {
     enum ConnectionState: Equatable {
         case disconnected, connecting, connected
-    }
-
-    private static func isEphemeralCallSignal(_ type: Relay_Content_CallMessage.TypeEnum) -> Bool {
-        switch type {
-        case .answer, .ice, .busy, .ringing, .groupJoin, .groupLeave, .linkRoster:
-            return true
-        // A join request must wake the host; admit/deny must reach a joiner
-        // whose app was briefly backgrounded.
-        case .offer, .hangup, .groupRing, .linkJoinRequest, .linkAdmit, .linkDeny, .UNRECOGNIZED:
-            return false
-        }
-    }
-
-    /// Only a hang-up (missed call) and a call-link join request put up a
-    /// banner. An offer or group ring rings through VoIP push instead, and a
-    /// normal push for it would show an empty "New message".
-    private static func callSignalWakes(_ type: Relay_Content_CallMessage.TypeEnum) -> Bool {
-        switch type {
-        case .hangup, .linkJoinRequest, .UNRECOGNIZED: true
-        default: false
-        }
     }
 
     let credentials: RelayCredentials
@@ -210,6 +186,9 @@ final class MessagingService {
     private let engine: CryptoEngine
     private let processor: EnvelopeProcessor
     private let api: RelayAPIClient
+    /// Everything this device sends goes through it (RelayCore/Outbox).
+    private let outbox: Outbox
+    private let outboxTransport: RelayOutboxTransport
     /// Anonymous send tokens for sealed sends, rings and sealed fetches.
     private let sendTokens: SendTokenPool
     private let maintainer = PreKeyMaintainer()
@@ -282,7 +261,18 @@ final class MessagingService {
                                   sendToken: { await sendTokens.take() })
         Task { [api] in await sendTokens.configure(api) }
         self.allocator = KVPreKeyIdAllocator(database: storage.database)
+        let outboxTransport = RelayOutboxTransport(api: api)
+        self.outboxTransport = outboxTransport
+        self.outbox = Outbox(transport: outboxTransport, storage: DatabaseOutboxStorage(database: storage.database),
+                             ownAccount: credentials.accountId, ownDeviceId: credentials.deviceId)
         StepUpCoordinator.shared.api = api
+        outboxTransport.socket = { [weak self] in self?.socket }
+        outbox.sessions = self
+        outbox.source = self
+        outbox.beginBackgroundActivity = { name in
+            let task = UIApplication.shared.beginBackgroundTask(withName: name)
+            return { if task != .invalid { UIApplication.shared.endBackgroundTask(task) } }
+        }
         loadMuteExpiries()
         loadBlockedAccounts()
         refreshConversations()
@@ -377,13 +367,8 @@ final class MessagingService {
         content.call = msg
         do {
             try await waitForSocketIfNeeded()
-            try await sendContent(
-                try content.serializedData(),
-                toPeer: account,
-                clientTimestamp: Int64(Date().timeIntervalSince1970 * 1000),
-                ephemeral: Self.isEphemeralCallSignal(msg.type),
-                wake: Self.callSignalWakes(msg.type)
-            )
+            try await outbox.send(content, .callSignal(msg.type), to: .peer(account),
+                                  timestamp: Int64(Date().timeIntervalSince1970 * 1000))
             log.info("call signal sent type=\(String(describing: msg.type))")
             return true
         } catch {
@@ -484,9 +469,6 @@ final class MessagingService {
     }
 
     private var didSweepInterruptedSends = false
-    /// Automatic resends this run, by message id (see resendPendingSends).
-    private var autoResendAttempts: [String: Int] = [:]
-    private var isResendingPendingSends = false
 
     // MARK: Demo accounts (App Review)
 
@@ -1296,8 +1278,9 @@ final class MessagingService {
 
     /// Unlike `sendMessage`, updates collapse into one bubble per sharer per
     /// conversation, locally and on the recipient (see EnvelopeProcessor).
-    /// `wake`: false for the updates after the first, which only move the pin.
-    func sendLiveLocation(_ body: String, in conversationId: String, wake: Bool = true) async {
+    /// `isUpdate`: an update after the first only moves the pin, so it
+    /// doesn't wake anyone.
+    func sendLiveLocation(_ body: String, in conversationId: String, isUpdate: Bool = false) async {
         let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
         let locId = "liveloc:\(conversationId):\(credentials.accountId)"
         try? storage.messages.upsertLiveLocation(
@@ -1312,16 +1295,15 @@ final class MessagingService {
         content.text.timestamp = timestamp
         content.senderAccountID = credentials.accountId
         content.senderDeviceID = credentials.deviceId
+        let kind: OutgoingKind = isUpdate ? .quietUpdate : .message
         do {
             if let group = group(for: conversationId) {
                 content.groupID = group.id
-                let data = try content.serializedData()
-                for member in group.members where member != credentials.accountId && !isBlocked(member) {
-                    try? await sendContent(data, toPeer: member, clientTimestamp: timestamp, wake: wake)
-                }
+                let members = group.members.filter { $0 != credentials.accountId && !isBlocked($0) }
+                try await outbox.send(content, kind, to: .members(members), timestamp: timestamp)
             } else if let peer = try? peerAccount(for: conversationId),
                       peer != noteToSelfAccount, !isBlocked(peer) {
-                try await sendContent(try content.serializedData(), toPeer: peer, clientTimestamp: timestamp, wake: wake)
+                try await outbox.send(content, kind, to: .peer(peer), timestamp: timestamp)
             }
         } catch {
             log.warning("live location send failed: \(PrivacyRedactor.error(error))")
@@ -1598,65 +1580,62 @@ final class MessagingService {
         }
     }
 
-    /// Marks the message sent, or failed for `retrySend`.
+    /// Marks the message sent, or failed for `retrySend`. The Outbox keeps it
+    /// queued until it's delivered and resends it after a dropped connection.
     private func transmit(
         messageId: String, conversationId: String, body: String, timestamp: Int64,
         replyTo: QuotedMessage?, attachments: [StoredAttachment], silent: Bool = false
     ) async {
-        markSendPending(messageId, true)
+        var sent: Relay_Content_Content?
+        var group: StoredGroup?
+        var peer: String?
         do {
-            var content = Relay_Content_Content()
-            content.text.body = body
-            content.text.timestamp = timestamp
-            // Send Without Sound: their notification arrives quietly.
-            if silent { content.text.silent = true }
-            if let replyTo {
-                content.text.quote.targetTimestamp = replyTo.targetTimestamp
-                content.text.quote.author = replyTo.author
-                content.text.quote.text = replyTo.text
-            }
-            content.text.attachments = try await uploadAttachments(attachments)
-            if let preview = try? storage.messages.linkPreview(messageId: messageId) {
-                content.text.preview.url = preview.url
-                content.text.preview.title = preview.title
-                if let image = preview.image { content.text.preview.image = image }
-            }
-            content.senderAccountID = credentials.accountId
-            content.senderDeviceID = credentials.deviceId
-            let disappearSecs = conversations.first(where: { $0.id == conversationId })?.disappearingSeconds ?? 0
-            if disappearSecs > 0 { content.expiresAfterMs = disappearSecs * 1000 }
+            try await outbox.sendMessage(id: messageId, timestamp: timestamp) {
+                var content = Relay_Content_Content()
+                content.text.body = body
+                content.text.timestamp = timestamp
+                // Send Without Sound: their notification arrives quietly.
+                if silent { content.text.silent = true }
+                if let replyTo {
+                    content.text.quote.targetTimestamp = replyTo.targetTimestamp
+                    content.text.quote.author = replyTo.author
+                    content.text.quote.text = replyTo.text
+                }
+                content.text.attachments = try await uploadAttachments(attachments)
+                if let preview = try? storage.messages.linkPreview(messageId: messageId) {
+                    content.text.preview.url = preview.url
+                    content.text.preview.title = preview.title
+                    if let image = preview.image { content.text.preview.image = image }
+                }
+                content.senderAccountID = credentials.accountId
+                content.senderDeviceID = credentials.deviceId
+                let disappearSecs = conversations.first(where: { $0.id == conversationId })?.disappearingSeconds ?? 0
+                if disappearSecs > 0 { content.expiresAfterMs = disappearSecs * 1000 }
 
-            if let group = try? groupForConversation(conversationId) {
-                content.groupID = group.id
-                try await transmitToGroup(content, group: group, messageId: messageId, timestamp: timestamp)
-                try storage.messages.updateStatus(messageId: messageId, status: .sent)
-                markSendPending(messageId, false)
-                // The group fan-out excludes our own account.
-                await sendSyncToOwnDevices(content: content, peer: group.id, timestamp: timestamp)
-            } else {
-                guard let peer = try peerAccount(for: conversationId) else {
+                if let found = try? groupForConversation(conversationId) {
+                    content.groupID = found.id
+                    group = found
+                    sent = content
+                    return (content, .group(Self.outboxGroup(found)))
+                }
+                guard let account = try peerAccount(for: conversationId) else {
                     throw GroupError.notFound
                 }
-                Task { await sendMyProfileIfNeeded(toPeer: peer) }
-                try await sendContent(try content.serializedData(), toPeer: peer, clientTimestamp: timestamp)
-                try storage.messages.updateStatus(messageId: messageId, status: .sent)
-                markSendPending(messageId, false)
-                donateInteraction(peerAccount: peer, conversationId: conversationId)
-                await sendSyncToOwnDevices(content: content, peer: peer, timestamp: timestamp)
+                peer = account
+                sent = content
+                Task { await sendMyProfileIfNeeded(toPeer: account) }
+                return (content, .peer(account))
+            }
+            try storage.messages.updateStatus(messageId: messageId, status: .sent)
+            if let peer { donateInteraction(peerAccount: peer, conversationId: conversationId) }
+            // The group fan-out excludes our own account.
+            if let sent, let syncRecipient = group?.id ?? peer {
+                try? await outbox.send(sent, .message, to: .ownDevices(syncRecipient: syncRecipient), timestamp: timestamp)
             }
         } catch {
             log.error("send failed: \(PrivacyRedactor.error(error))")
             try? storage.messages.updateStatus(messageId: messageId, status: .failed)
-            if Self.isTransientSendError(error) {
-                // Resent by itself once the connection is back; Retry still works.
-                Task {
-                    try? await Task.sleep(for: .seconds(15))
-                    await self.resendPendingSends()
-                }
-            } else {
-                markSendPending(messageId, false)
-            }
-            if group(for: conversationId) != nil {
+            if self.group(for: conversationId) != nil {
                 // A group send stops at a member whose key changed; the group
                 // thread names them (groupMembersWithChangedSafetyNumbers).
                 if !groupMembersWithChangedSafetyNumbers(conversationId).isEmpty {
@@ -1672,59 +1651,10 @@ final class MessagingService {
 
     // MARK: Automatic resend
 
-    private static let pendingSendsKey = "send.pending"
-
-    /// Messages `transmit` started and hasn't finished: a send cut off by a
-    /// network drop or the app being closed is resent when the relay is back.
-    private func pendingSendIds() -> [String] {
-        guard let data = (try? storage.database.query(
-            "SELECT value FROM kv WHERE key = ?", [.text(Self.pendingSendsKey)]).first?.first?.data) ?? nil
-        else { return [] }
-        return (try? JSONDecoder().decode([String].self, from: data)) ?? []
-    }
-
-    private func markSendPending(_ messageId: String, _ pending: Bool) {
-        var ids = pendingSendIds().filter { $0 != messageId }
-        if pending { ids.append(messageId) }
-        guard let data = try? JSONEncoder().encode(Array(ids.suffix(200))) else { return }
-        try? storage.database.run("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
-                                  [.text(Self.pendingSendsKey), .blob(data)])
-    }
-
-    /// Worth trying again by itself: the network or relay, not the message.
-    private static func isTransientSendError(_ error: Error) -> Bool {
-        switch error {
-        case is SafetyNumberChangedError, is MessagingError, is GroupError: return false
-        case RelayAPIError.http(let status, _): return status == 408 || status >= 500
-        default: return true
-        }
-    }
-
-    /// Resends failed messages that were cut off rather than refused, up to a
-    /// few times each per run and only for a day, so a message never goes out
-    /// long after the moment it was written for.
+    /// Resends messages a dropped connection or a kill cut off (the Outbox
+    /// decides which, and how often).
     func resendPendingSends() async {
-        guard !isResendingPendingSends else { return }
-        isResendingPendingSends = true
-        defer { isResendingPendingSends = false }
-        let cutoff = Int64(Date().addingTimeInterval(-24 * 3600).timeIntervalSince1970 * 1000)
-        for id in pendingSendIds() {
-            guard let row = try? storage.database.query(
-                "SELECT conversation_id, timestamp, status FROM messages WHERE id = ? AND is_outgoing = 1",
-                [.text(id)]).first,
-                let conversationId = row[0].string, let timestamp = row[1].int64
-            else { markSendPending(id, false); continue }
-            guard row[2].string == MessageStatus.failed.rawValue else {
-                if row[2].string != MessageStatus.sending.rawValue { markSendPending(id, false) }
-                continue
-            }
-            let attempts = autoResendAttempts[id, default: 0]
-            guard timestamp > cutoff, attempts < 5 else { markSendPending(id, false); continue }
-            guard let message = (try? storage.messages.messages(in: conversationId, limit: 500))?
-                .first(where: { $0.id == id }) else { markSendPending(id, false); continue }
-            autoResendAttempts[id] = attempts + 1
-            await retrySend(message)
-        }
+        await outbox.resendPending()
     }
 
     /// Fails sends interrupted by the app being killed, so they offer Retry.
@@ -1735,8 +1665,6 @@ final class MessagingService {
         )
     }
 
-    /// Best-effort. Bypasses sendContent to exclude this device and skip the
-    /// identity acknowledgement check (own devices are trusted).
     /// Runs `work` after a random delay, under a background task so the delay
     /// can't strand it. Receipts and sync copies sent the instant a message
     /// arrives or leaves would let anyone watching the relay pair the two
@@ -1798,77 +1726,6 @@ final class MessagingService {
         let groupId: String?
     }
     private var pendingReceipts: [ReceiptKey: [Int64]] = [:]
-
-    /// The last sync copy queued; each one waits for the one before, so they
-    /// arrive in order (an unsend can't overtake its message).
-    private var syncSendTail: Task<Void, Never>?
-    /// When this device last fetched its own device list for sync copies.
-    private var ownDevicesRefreshedAt: Date?
-
-    /// Sends a copy to our other devices straight away, so a chat open on
-    /// another device shows the message as soon as it's sent.
-    private func sendSyncToOwnDevices(
-        content: Relay_Content_Content,
-        peer: String,
-        timestamp: Int64
-    ) async {
-        let previous = syncSendTail
-        syncSendTail = Task { @MainActor [weak self] in
-            let background = UIApplication.shared.beginBackgroundTask(withName: "relay-sync-copy")
-            defer { if background != .invalid { UIApplication.shared.endBackgroundTask(background) } }
-            await previous?.value
-            await self?.sendSyncToOwnDevicesNow(content: content, peer: peer, timestamp: timestamp)
-        }
-    }
-
-    private func sendSyncToOwnDevicesNow(
-        content: Relay_Content_Content,
-        peer: String,
-        timestamp: Int64
-    ) async {
-        var sync = content
-        sync.syncRecipient = peer
-        guard let data = try? sync.serializedData(),
-              let padded = try? ContentPadding.pad(data) else { return }
-
-        // Fetched fresh every few minutes to catch newly linked devices (a
-        // sealed send can't tell us about them), not before every copy.
-        var devices: [PeerDevice]
-        do {
-            if ownDevicesRefreshedAt.map({ Date().timeIntervalSince($0) > 300 }) ?? true {
-                try await refreshSessions(withPeer: credentials.accountId)
-                ownDevicesRefreshedAt = Date()
-            }
-            // Not knownMailboxDevices: an empty list (no other devices) isn't an error.
-            devices = knownDevices(ofPeer: credentials.accountId)
-                .filter { $0.id != credentials.deviceId && !($0.mailboxId ?? "").isEmpty }
-        } catch {
-            log.warning("self-sync: resolve own devices failed: \(PrivacyRedactor.error(error))")
-            return
-        }
-        guard !devices.isEmpty else {
-            log.debug("self-sync: no other own devices to sync to")
-            return
-        }
-        do {
-            // Sealed too: an authenticated self-send alongside a sealed send
-            // would reveal the sender.
-            if sealedSenderEnabled, await recipientSupportsSealed(credentials.accountId) {
-                // Our own devices show nothing for a sync copy: no push.
-                try await sendContentSealed(
-                    padded, toPeer: credentials.accountId,
-                    clientTimestamp: timestamp, ephemeral: false, noPush: true
-                )
-                log.debug("self-sync: sealed to \(devices.count) own device(s)")
-                return
-            }
-            let payloads = try buildMailboxPayloads(padded, forPeer: credentials.accountId, devices: devices)
-            let outcome = try await sendMailboxPayloads(payloads, clientTimestamp: timestamp, noPush: true)
-            log.debug("self-sync: sent to \(devices.count) own device(s), outcome \(String(describing: outcome))")
-        } catch {
-            log.warning("self-sync: send failed: \(PrivacyRedactor.error(error))")
-        }
-    }
 
     // MARK: - Groups
 
@@ -2098,7 +1955,7 @@ final class MessagingService {
             if let pointer = try await currentAvatarPointer() {
                 content.profile.avatar = pointer
             }
-            try await sendContent(try content.serializedData(), toPeer: account, clientTimestamp: rev, wake: false)
+            try await outbox.send(content, .quietUpdate, to: .peer(account), timestamp: rev)
             writeKVInt("pfsent:\(account)", rev)
             if let accessKey { writeKVInt("pfak:\(account)", Self.accessKeyTag(accessKey)) }
             writeKVInt("pfpk:\(account)", Self.accessKeyTag(profileKey))
@@ -2833,7 +2690,7 @@ final class MessagingService {
         }
 
         // The next sync copy fetches the device list again, so it reaches the new device.
-        ownDevicesRefreshedAt = nil
+        outbox.ownDevicesChanged()
 
         // Record the link in the Relay chat so it can't happen silently.
         postRelayNotice("A new device (device \(deviceId)) was linked to your account. \(Self.untrustedDeviceAdvice)")
@@ -3235,7 +3092,7 @@ final class MessagingService {
         content.deviceInfo.updatedAt = label.updatedAt
         content.deviceInfo.showRegions = setting.on
         content.deviceInfo.showRegionsAt = setting.at
-        await sendSyncToOwnDevices(content: content, peer: "", timestamp: now)
+        try? await outbox.send(content, .quietUpdate, to: .ownDevices(syncRecipient: ""), timestamp: now)
     }
 
     /// The account-wide "show device regions" choice, shared with our other
@@ -3450,136 +3307,13 @@ final class MessagingService {
         }
     }
 
-    /// One member failing doesn't stop the others. Reached members are recorded
-    /// per message so a retry doesn't duplicate.
-    private func transmitToGroup(
-        _ content: Relay_Content_Content, group: StoredGroup, messageId: String, timestamp: Int64
-    ) async throws {
-        try await distributeSenderKeyIfNeeded(group: group)
-        await distributeProfileToGroupMembersIfNeeded(group: group)
-
-        let deliveredKey = "groupsent:\(messageId)"
-        var delivered = Set(loadStringArray(deliveredKey))
-        let targets = group.members.filter { $0 != credentials.accountId && !delivered.contains($0) }
-        var firstError: Error?
-        if sealedSenderEnabled {
-            // Encrypt once with the sender key, then seal that ciphertext per
-            // device: the relay still learns neither the sender nor that these
-            // deliveries are one group send. A member we can't reach this way
-            // (no access key, missing identity, stale mailbox) gets the
-            // pairwise send instead.
-            let payload = try content.serializedData()
-            let fastPath = try? await sealedGroupFanOut(payload, group: group, members: targets, timestamp: timestamp)
-            for member in targets {
-                if fastPath?.contains(member) == true {
-                    delivered.insert(member)
-                    continue
-                }
-                do {
-                    try await sendContent(payload, toPeer: member, clientTimestamp: timestamp)
-                    delivered.insert(member)
-                } catch {
-                    firstError = firstError ?? error
-                }
-            }
-        } else {
-            // Encrypt once with the sender key; fan out the same ciphertext.
-            guard let distributionId = UUID(uuidString: group.distributionId) else { throw GroupError.notFound }
-            let sealed = try engine.groupEncrypt(try ContentPadding.pad(content.serializedData()), distributionId: distributionId)
-            for member in targets {
-                do {
-                    try await sendEncrypted(sealed, toPeer: member, clientTimestamp: timestamp)
-                    delivered.insert(member)
-                } catch {
-                    firstError = firstError ?? error
-                }
-            }
-        }
-        if let firstError {
-            saveStringArray(deliveredKey, Array(delivered))
-            throw firstError
-        }
-        try? storage.database.run("DELETE FROM kv WHERE key = ?", [.text(deliveredKey)])
-    }
-
-    /// Sealed-sender group fan-out (see CryptoEngine.sealedGroupEncrypt).
-    /// Returns the members every device of whom accepted the message.
-    private func sealedGroupFanOut(
-        _ payload: Data, group: StoredGroup, members: [String], timestamp: Int64
-    ) async throws -> Set<String> {
-        guard let distributionId = UUID(uuidString: group.distributionId), !members.isEmpty else { return [] }
-        let certificate = try await senderCertificate()
-        var routes: [(member: String, mailbox: String, accessKey: Data, address: ProtocolAddress)] = []
-        var skipped = Set<String>()
-        for member in members {
-            do {
-                if knownAccessKey(member) == nil { try await refreshSessions(withPeer: member) }
-                guard let accessKey = knownAccessKey(member) else { skipped.insert(member); continue }
-                let devices = try await knownMailboxDevices(ofPeer: member)
-                guard !devices.isEmpty else { skipped.insert(member); continue }
-                for device in devices {
-                    guard let mailbox = device.mailboxId, !mailbox.isEmpty else { skipped.insert(member); continue }
-                    let address = try ProtocolAddress(name: member, deviceId: device.id)
-                    guard try engine.hasSession(with: address) else { skipped.insert(member); continue }
-                    routes.append((member, mailbox, accessKey, address))
-                }
-            } catch {
-                skipped.insert(member)
-            }
-        }
-        routes.removeAll { skipped.contains($0.member) }
-        guard !routes.isEmpty else { return [] }
-
-        let blobs = try engine.sealedGroupEncrypt(
-            try ContentPadding.pad(payload), distributionId: distributionId,
-            senderCertificate: certificate, recipients: routes.map(\.address)
-        )
-        var failed = skipped
-        for (route, blob) in zip(routes, blobs) where !failed.contains(route.member) {
-            do {
-                _ = try await api.sendSealed(
-                    mailboxId: route.mailbox, type: .message, content: blob,
-                    accessKey: route.accessKey, ephemeral: false, clientTimestamp: timestamp
-                )
-            } catch {
-                failed.insert(route.member)
-            }
-        }
-        // A member with a failed device falls back to the pairwise path, which
-        // re-sends to all of their devices; duplicates are dropped by id.
-        return Set(routes.map(\.member)).subtracting(failed)
-    }
-
-    /// Sends our SKDM to members who lack it for the current distribution id,
-    /// and again when a member's device list changes (a new device has no
-    /// sender key yet). Tracked in kv as "member:deviceIds" per epoch.
+    /// Our sender key to members who lack it (see Outbox).
     private func distributeSenderKeyIfNeeded(group: StoredGroup) async throws {
-        guard let distributionId = UUID(uuidString: group.distributionId) else { return }
-        let key = "skdm:\(group.id):\(group.distributionId)"
-        let deviceKey: (String) -> String = { member in
-            member + ":" + self.knownDevices(ofPeer: member).map { String($0.id) }.sorted().joined(separator: ",")
-        }
-        var sent = Set(loadStringArray(key))
-        let targets = group.members.filter { $0 != credentials.accountId && !sent.contains(deviceKey($0)) }
-        guard !targets.isEmpty else { return }
+        try await outbox.distributeSenderKey(to: Self.outboxGroup(group))
+    }
 
-        let skdm = try engine.senderKeyDistributionMessage(distributionId: distributionId)
-        var content = Relay_Content_Content()
-        content.senderKeyDistribution.data = skdm
-        content.senderKeyDistribution.distributionID = group.distributionId
-        content.groupID = group.id
-        let data = try content.serializedData()
-        for member in targets {
-            do {
-                // The group message after it wakes them.
-                try await sendContent(data, toPeer: member, clientTimestamp: Int64(Date().timeIntervalSince1970 * 1000),
-                                      wake: false)
-                sent.insert(deviceKey(member))
-            } catch {
-                log.warning("SKDM send failed: \(PrivacyRedactor.error(error))")
-            }
-        }
-        saveStringArray(key, Array(sent))
+    private static func outboxGroup(_ group: StoredGroup) -> OutboxGroup {
+        OutboxGroup(id: group.id, members: group.members, distributionId: group.distributionId)
     }
 
     private func sendGroupUpdate(_ action: Relay_Content_GroupUpdate.Action, group: StoredGroup, target: String) async {
@@ -3620,51 +3354,9 @@ final class MessagingService {
         content.groupID = group.id
         content.senderAccountID = credentials.accountId
         content.senderDeviceID = credentials.deviceId
-        guard let data = try? content.serializedData() else { return }
-        for member in recipients ?? group.members where member != credentials.accountId {
-            try? await sendContent(data, toPeer: member, clientTimestamp: Int64(Date().timeIntervalSince1970 * 1000),
-                                   wake: false)
-        }
-    }
-
-    /// Fans pre-encrypted ciphertext (e.g. sender-key) to every device of
-    /// `account`, with the same mismatch retry as 1:1 sends.
-    private func sendEncrypted(_ message: SecureMessage, toPeer account: String, clientTimestamp: Int64) async throws {
-        guard socket != nil else { throw RelayWebSocketError.notConnected }
-        try requireAcknowledgedIdentity(forPeer: account)
-        var devices = try await knownMailboxDevices(ofPeer: account)
-        func payloads(for devices: [PeerDevice]) -> [(mailboxId: String, payload: DeviceMessagePayload)] {
-            devices.compactMap { device in
-                guard let mailboxId = device.mailboxId, !mailboxId.isEmpty else { return nil }
-                return (
-                    mailboxId,
-                    DeviceMessagePayload(deviceId: device.id, registrationId: device.registrationId, message: message)
-                )
-            }
-        }
-        let firstRoundIds = Set(devices.map { $0.id })
-        var outcome = try await sendMailboxPayloads(payloads(for: devices), clientTimestamp: clientTimestamp)
-        if case .mismatchedDevices(let missing, _, let stale) = outcome {
-            try await refreshSessions(withPeer: account)
-            try requireAcknowledgedIdentity(forPeer: account)
-            devices = try await knownMailboxDevices(ofPeer: account)
-            let retryIds = Set(missing).subtracting(firstRoundIds).union(Set(stale))
-            if !retryIds.isEmpty {
-                let retryDevices = devices.filter { retryIds.contains($0.id) }
-                outcome = try await sendMailboxPayloads(payloads(for: retryDevices), clientTimestamp: clientTimestamp)
-                if case .mismatchedDevices(let m2, let e2, let s2) = outcome, e2.isEmpty {
-                    let allAddressedIds = firstRoundIds.union(retryIds)
-                    if Set(m2 + s2).isSubset(of: allAddressedIds) {
-                        outcome = .ok(serverTimestamp: 0)
-                    }
-                }
-            } else {
-                outcome = .ok(serverTimestamp: 0)
-            }
-        }
-        guard case .ok = outcome else {
-            throw RelayAPIError.http(status: 0, message: "group send rejected: \(outcome)")
-        }
+        let members = (recipients ?? group.members).filter { $0 != credentials.accountId }
+        try? await outbox.send(content, .quietUpdate, to: .members(members),
+                               timestamp: Int64(Date().timeIntervalSince1970 * 1000))
     }
 
     /// `authenticatedSender` is the identity proven by decryption (sealed-sender
@@ -4005,10 +3697,11 @@ final class MessagingService {
                 id: localId, conversationId: conversationId, isOutgoing: true,
                 body: pollBody, timestamp: timestamp, status: .sending
             )
-            guard let data = try? content.serializedData() else { return }
+            // Sent as built before pollTargets sets the group id (as before).
+            let unscoped = content
             let targets = pollTargets(for: conversationId, content: &content)
             for peer in targets {
-                try await sendContent(data, toPeer: peer, clientTimestamp: timestamp)
+                try await outbox.send(unscoped, .message, to: .peer(peer), timestamp: timestamp)
             }
             try? storage.messages.updateStatus(messageId: localId, status: .sent)
         } catch {
@@ -4033,11 +3726,10 @@ final class MessagingService {
         content.pollVote = vote
         content.senderAccountID = credentials.accountId
         content.senderDeviceID = credentials.deviceId
-        guard let data = try? content.serializedData() else { return }
+        // Sent as built before pollTargets sets the group id (as before).
+        let unscoped = content
         let targets = pollTargets(for: conversationId, content: &content)
-        for peer in targets {
-            try? await sendContent(data, toPeer: peer, clientTimestamp: timestamp, wake: false)
-        }
+        try? await outbox.send(unscoped, .quietUpdate, to: .members(targets), timestamp: timestamp)
     }
 
     private func pollTargets(for conversationId: String, content: inout Relay_Content_Content) -> [String] {
@@ -4274,201 +3966,11 @@ final class MessagingService {
             content.receipt.messageTimestamps = batch
             if let groupId { content.groupID = groupId }
             do {
-                try await self.sendContent(
-                    try content.serializedData(),
-                    toPeer: account,
-                    clientTimestamp: Int64(Date().timeIntervalSince1970 * 1000),
-                    silent: true
-                )
+                try await self.outbox.send(content, .receipt, to: .peer(account),
+                                           timestamp: Int64(Date().timeIntervalSince1970 * 1000))
             } catch {
                 self.log.warning("receipt send failed: \(PrivacyRedactor.error(error))")
             }
-        }
-    }
-
-    /// On a device mismatch, re-fetches bundles and retries once.
-    private func sendContent(
-        _ plaintext: Data,
-        toPeer account: String,
-        clientTimestamp: Int64,
-        ephemeral: Bool = false,
-        silent: Bool = false,
-        wake: Bool = true
-    ) async throws {
-        // `wake: false` only skips the push: still queued reliably and still
-        // identity-checked. `silent` (receipts) is best effort and skips both.
-        let noPush = !wake
-        // Receipts (silent) and typing (ephemeral) carry nothing; they may go
-        // out while a safety-number change is pending.
-        if !ephemeral && !silent {
-            try requireAcknowledgedIdentity(forPeer: account)
-        }
-        // Pad ephemeral frames too, so size doesn't reveal the message kind.
-        let payloadPlaintext = try ContentPadding.pad(plaintext)
-        // Fail closed: a missing access key (or a relay withholding it) must not
-        // fall back to an authenticated send that reveals the sender.
-        if sealedSenderEnabled {
-            guard await recipientSupportsSealed(account) else {
-                throw MessagingError.recipientCannotReceivePrivately
-            }
-            try await sendContentSealed(
-                payloadPlaintext, toPeer: account,
-                clientTimestamp: clientTimestamp, ephemeral: ephemeral, silent: silent, noPush: noPush
-            )
-            return
-        }
-        guard socket != nil else { throw RelayWebSocketError.notConnected }
-        var devices = try await knownMailboxDevices(ofPeer: account)
-        // The server reports every other device as missing, including ones we
-        // just delivered to, so the retry must skip round-1 devices.
-        let firstRoundIds = Set(devices.map { $0.id })
-        var payloads = try buildMailboxPayloads(payloadPlaintext, forPeer: account, devices: devices)
-        var outcome = try await sendMailboxPayloads(
-            payloads,
-            clientTimestamp: clientTimestamp,
-            ephemeral: ephemeral,
-            silent: silent,
-            noPush: noPush
-        )
-        if case .mismatchedDevices(let missing, _, let stale) = outcome {
-            try await refreshSessions(withPeer: account)
-            if !ephemeral && !silent {
-                try requireAcknowledgedIdentity(forPeer: account)
-            }
-            devices = try await knownMailboxDevices(ofPeer: account)
-            // Newly discovered devices plus stale ones; re-sending to round-1
-            // devices would duplicate.
-            let retryIds = Set(missing).subtracting(firstRoundIds).union(Set(stale))
-            if !retryIds.isEmpty {
-                let retryDevices = devices.filter { retryIds.contains($0.id) }
-                payloads = try buildMailboxPayloads(payloadPlaintext, forPeer: account, devices: retryDevices)
-                outcome = try await sendMailboxPayloads(
-                    payloads,
-                    clientTimestamp: clientTimestamp,
-                    ephemeral: ephemeral,
-                    silent: silent,
-                    noPush: noPush
-                )
-                // Remaining missing/stale devices that were all addressed count as success.
-                if case .mismatchedDevices(let m2, let e2, let s2) = outcome, e2.isEmpty {
-                    let allAddressedIds = firstRoundIds.union(retryIds)
-                    if Set(m2 + s2).isSubset(of: allAddressedIds) {
-                        outcome = .ok(serverTimestamp: 0)
-                    }
-                }
-            } else {
-                outcome = .ok(serverTimestamp: 0)
-            }
-        }
-        guard case .ok = outcome else {
-            throw RelayAPIError.http(status: 0, message: "send rejected: \(outcome)")
-        }
-    }
-
-    /// True once we know their access key; fetches the bundle once if needed.
-    private func recipientSupportsSealed(_ account: String) async -> Bool {
-        if knownAccessKey(account) != nil { return true }
-        try? await refreshSessions(withPeer: account)
-        return knownAccessKey(account) != nil
-    }
-
-    /// Unlike the WebSocket path there's no device-mismatch verdict, so this
-    /// relies on the local device list (kept current by `DeviceListChanged` and
-    /// bundle refreshes).
-    private func sendContentSealed(
-        _ plaintext: Data,
-        toPeer account: String,
-        clientTimestamp: Int64,
-        ephemeral: Bool,
-        silent: Bool = false,
-        noPush: Bool = false
-    ) async throws {
-        let certificate = try await senderCertificate()
-        if knownAccessKey(account) == nil {
-            try await refreshSessions(withPeer: account)
-        }
-        guard knownAccessKey(account) != nil else {
-            throw RelayAPIError.http(status: 403, message: "recipient has not enabled sealed sender")
-        }
-
-        // A 403 usually means a rotated mailbox or access key: refresh once and
-        // retry only the failed devices.
-        let devices = try await knownMailboxDevices(ofPeer: account)
-        var failed = try await sealedSendPass(
-            plaintext, toPeer: account, devices: devices, certificate: certificate,
-            clientTimestamp: clientTimestamp, ephemeral: ephemeral, silent: silent, noPush: noPush
-        )
-        guard !failed.isEmpty else { return }
-
-        try await refreshSessions(withPeer: account)
-        let refreshedDevices = try await knownMailboxDevices(ofPeer: account)
-        let failedIds = Set(failed.map { $0.id })
-        let retryDevices = refreshedDevices.filter { failedIds.contains($0.id) }
-        failed = try await sealedSendPass(
-            plaintext, toPeer: account, devices: retryDevices, certificate: certificate,
-            clientTimestamp: clientTimestamp, ephemeral: ephemeral, silent: silent, noPush: noPush
-        )
-        if !failed.isEmpty {
-            throw RelayAPIError.http(status: 403, message: "sealed delivery rejected")
-        }
-    }
-
-    /// Returns the devices that got a retryable 403; other errors throw.
-    private func sealedSendPass(
-        _ plaintext: Data,
-        toPeer account: String,
-        devices: [PeerDevice],
-        certificate: Data,
-        clientTimestamp: Int64,
-        ephemeral: Bool,
-        silent: Bool = false,
-        noPush: Bool = false
-    ) async throws -> [PeerDevice] {
-        // Re-read each pass so a refresh in between takes effect.
-        guard let accessKey = knownAccessKey(account) else { return devices }
-        var failed: [PeerDevice] = []
-        for device in devices {
-            guard let mailboxId = device.mailboxId, !mailboxId.isEmpty else { continue }
-            let address = try ProtocolAddress(name: account, deviceId: device.id)
-            if !(try engine.hasSession(with: address)) {
-                try await refreshSessions(withPeer: account)
-            }
-            let sealed = try engine.sealedEncrypt(plaintext, for: address, senderCertificate: certificate)
-            do {
-                _ = try await api.sendSealed(
-                    mailboxId: mailboxId,
-                    type: .message,
-                    content: sealed,
-                    accessKey: accessKey,
-                    ephemeral: ephemeral,
-                    silent: silent,
-                    noPush: noPush
-                )
-            } catch let RelayAPIError.http(status, _) where status == 403 {
-                failed.append(device)
-            }
-        }
-        return failed
-    }
-
-    private func buildMailboxPayloads(
-        _ plaintext: Data,
-        forPeer account: String,
-        devices: [PeerDevice]
-    ) throws -> [(mailboxId: String, payload: DeviceMessagePayload)] {
-        try devices.map { device in
-            guard let mailboxId = device.mailboxId, !mailboxId.isEmpty else {
-                throw RelayAPIError.malformedResponse
-            }
-            let address = try ProtocolAddress(name: account, deviceId: device.id)
-            return (
-                mailboxId,
-                DeviceMessagePayload(
-                    deviceId: device.id,
-                    registrationId: device.registrationId,
-                    message: try engine.encrypt(plaintext, for: address)
-                )
-            )
         }
     }
 
@@ -4625,44 +4127,6 @@ final class MessagingService {
         return devices
     }
 
-    private func sendMailboxPayloads(
-        _ payloads: [(mailboxId: String, payload: DeviceMessagePayload)],
-        clientTimestamp: Int64,
-        ephemeral: Bool = false,
-        silent: Bool = false,
-        noPush: Bool = false
-    ) async throws -> SendOutcome {
-        guard let socket else { throw RelayWebSocketError.notConnected }
-        var missing: [UInt32] = []
-        var extra: [UInt32] = []
-        var stale: [UInt32] = []
-        for entry in payloads {
-            let outcome = try await socket.send(
-                to: entry.mailboxId,
-                messages: [entry.payload],
-                clientTimestamp: clientTimestamp,
-                ephemeral: ephemeral,
-                silent: silent,
-                noPush: noPush
-            )
-            switch outcome {
-            case .ok:
-                break
-            case .mismatchedDevices(let m, let e, let s):
-                // Keep going; later devices still need addressing.
-                missing.append(contentsOf: m)
-                extra.append(contentsOf: e)
-                stale.append(contentsOf: s)
-            default:
-                return outcome
-            }
-        }
-        if missing.isEmpty && extra.isEmpty && stale.isEmpty {
-            return .ok(serverTimestamp: 0)
-        }
-        return .mismatchedDevices(missing: missing, extra: extra, stale: stale)
-    }
-
     /// Forces the next send to re-fetch bundles and rebuild sessions.
     func resetSession(withPeer account: String) {
         try? storage.database.run(
@@ -4798,9 +4262,11 @@ final class MessagingService {
             sync.receipt.messageTimestamps = [upTo]
             if let group = group(for: conversationId) {
                 sync.groupID = group.id
-                await sendSyncToOwnDevices(content: sync, peer: group.id, timestamp: Int64(Date().timeIntervalSince1970 * 1000))
+                try? await outbox.send(sync, .receipt, to: .ownDevices(syncRecipient: group.id),
+                                       timestamp: Int64(Date().timeIntervalSince1970 * 1000))
             } else if let peer {
-                await sendSyncToOwnDevices(content: sync, peer: peer, timestamp: Int64(Date().timeIntervalSince1970 * 1000))
+                try? await outbox.send(sync, .receipt, to: .ownDevices(syncRecipient: peer),
+                                       timestamp: Int64(Date().timeIntervalSince1970 * 1000))
             }
         }
         guard sendReadReceipts, hasRealPeer, !receiptable.isEmpty else { return }
@@ -4957,7 +4423,7 @@ final class MessagingService {
         cachedSenderCert = nil
     }
 
-    private func senderCertificate() async throws -> Data {
+    func senderCertificate() async throws -> Data {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         if let cert = cachedSenderCert, cert.expiresAt - nowMs > 86_400_000 {
             return cert.data
@@ -5073,10 +4539,8 @@ final class MessagingService {
             content.screenSecurityUpdate.timestamp = Int64(Date().timeIntervalSince1970 * 1000)
             content.senderAccountID = credentials.accountId
             content.senderDeviceID = credentials.deviceId
-            if let data = try? content.serializedData() {
-                try? await sendContent(data, toPeer: peer, clientTimestamp: Int64(Date().timeIntervalSince1970 * 1000),
-                                       wake: false)
-            }
+            try? await outbox.send(content, .quietUpdate, to: .peer(peer),
+                                   timestamp: Int64(Date().timeIntervalSince1970 * 1000))
         }
     }
 
@@ -5112,11 +4576,8 @@ final class MessagingService {
         } else {
             recipients = conv.peerAccount.isEmpty || isBlocked(conv.peerAccount) ? [] : [conv.peerAccount]
         }
-        guard let data = try? content.serializedData() else { return }
         Task {
-            for peer in recipients {
-                try? await sendContent(data, toPeer: peer, clientTimestamp: ts, wake: false)
-            }
+            try? await outbox.send(content, .quietUpdate, to: .members(recipients), timestamp: ts)
         }
         insertSystemLine("You took a screenshot", conversationId: conversationId)
     }
@@ -5612,38 +5073,21 @@ final class MessagingService {
 
     // MARK: - Reactions
 
-    /// Sends a control message to the 1:1 peer or every other group member.
-    /// Non-ephemeral content is mirrored to our own devices.
-    private func sendToConversation(
-        _ content: Relay_Content_Content, conversationId: String,
-        timestamp: Int64, ephemeral: Bool = false
-    ) async {
-        var content = content
-        let recipients: [String]
-        let syncPeer: String
+    /// Who a control message (reaction, edit, unsend, typing) in this chat
+    /// reaches: the 1:1 peer or every other unblocked group member. A blocked
+    /// 1:1 peer still gets non-live ones.
+    private func conversationRecipient(_ conversationId: String, liveOnly: Bool = false) -> OutboxRecipient? {
         if let group = group(for: conversationId) {
-            content.groupID = group.id
-            recipients = group.members.filter { $0 != credentials.accountId && !isBlocked($0) }
-            syncPeer = group.id
-        } else if let peer = resolvedPeerAccount(for: conversationId),
-                  peer != noteToSelfAccount, peer != relayOfficialAccount,
-                  !(ephemeral && isBlocked(peer)) {
-            recipients = [peer]
-            syncPeer = peer
-        } else {
-            return
+            return .conversation(OutboxConversation(
+                members: group.members.filter { $0 != credentials.accountId && !isBlocked($0) },
+                syncRecipient: group.id, groupId: group.id))
         }
-        guard let data = try? content.serializedData() else { return }
-        for recipient in recipients {
-            do {
-                try await sendContent(data, toPeer: recipient, clientTimestamp: timestamp, ephemeral: ephemeral)
-            } catch {
-                log.debug("control send skipped: \(PrivacyRedactor.error(error))")
-            }
+        if let peer = resolvedPeerAccount(for: conversationId),
+           peer != noteToSelfAccount, peer != relayOfficialAccount,
+           !(liveOnly && isBlocked(peer)) {
+            return .conversation(OutboxConversation(members: [peer], syncRecipient: peer, groupId: nil))
         }
-        if !ephemeral {
-            await sendSyncToOwnDevices(content: content, peer: syncPeer, timestamp: timestamp)
-        }
+        return nil
     }
 
     func toggleReaction(_ emoji: String, on message: StoredMessage) {
@@ -5674,7 +5118,8 @@ final class MessagingService {
             content.reaction.targetTimestamp = message.timestamp
             content.reaction.remove = remove
             content.reaction.timestamp = Int64(Date().timeIntervalSince1970 * 1000)
-            await sendToConversation(content, conversationId: conversationId, timestamp: content.reaction.timestamp)
+            guard let recipient = conversationRecipient(conversationId) else { return }
+            try? await outbox.send(content, .message, to: recipient, timestamp: content.reaction.timestamp)
         }
     }
 
@@ -5738,7 +5183,8 @@ final class MessagingService {
             content.delete.targetTimestamp = message.timestamp
             content.delete.targetAuthor = credentials.accountId
             let ts = Int64(Date().timeIntervalSince1970 * 1000)
-            await sendToConversation(content, conversationId: conversationId, timestamp: ts)
+            guard let recipient = conversationRecipient(conversationId) else { return }
+            try? await outbox.send(content, .message, to: recipient, timestamp: ts)
         }
     }
 
@@ -5757,7 +5203,8 @@ final class MessagingService {
             var content = Relay_Content_Content()
             content.edit.targetTimestamp = message.timestamp
             content.edit.newBody = newBody
-            await sendToConversation(content, conversationId: conversationId, timestamp: now)
+            guard let recipient = conversationRecipient(conversationId) else { return }
+            try? await outbox.send(content, .message, to: recipient, timestamp: now)
         }
     }
 
@@ -5781,10 +5228,8 @@ final class MessagingService {
             var content = Relay_Content_Content()
             content.typing.action = action
             content.typing.timestamp = Int64(Date().timeIntervalSince1970 * 1000)
-            await sendToConversation(
-                content, conversationId: conversationId,
-                timestamp: content.typing.timestamp, ephemeral: true
-            )
+            guard let recipient = conversationRecipient(conversationId, liveOnly: true) else { return }
+            try? await outbox.send(content, .typing, to: recipient, timestamp: content.typing.timestamp)
         }
     }
 
@@ -5929,11 +5374,8 @@ final class MessagingService {
 
     // MARK: - Peer device bookkeeping
 
-    private struct PeerDevice: Codable {
-        let id: UInt32
-        let mailboxId: String?
-        let registrationId: UInt32
-    }
+    /// Same JSON shape as before the Outbox moved to RelayCore.
+    private typealias PeerDevice = OutboxDevice
 
     private func knownDevices(ofPeer account: String) -> [PeerDevice] {
         guard let data = try? storage.database.query(
@@ -6213,5 +5655,79 @@ nonisolated final class KVPreKeyIdAllocator: PreKeyIdAllocating, @unchecked Send
             )
             return current..<next
         }
+    }
+}
+
+// MARK: - Outbox adapters
+
+/// The Outbox's view of our Signal sessions and peers' devices.
+extension MessagingService: OutboxSessions {
+    func knownDevices(of account: String) -> [OutboxDevice] { knownDevices(ofPeer: account) }
+
+    func refreshDevices(of account: String) async throws { try await refreshSessions(withPeer: account) }
+
+    func accessKey(for account: String) -> Data? { knownAccessKey(account) }
+
+    func requireAcknowledgedIdentity(of account: String) throws { try requireAcknowledgedIdentity(forPeer: account) }
+
+    func hasSession(with address: DeviceAddress) throws -> Bool {
+        try engine.hasSession(with: ProtocolAddress(name: address.account, deviceId: address.deviceId))
+    }
+
+    func encrypt(_ plaintext: Data, for address: DeviceAddress) throws -> SecureMessage {
+        try engine.encrypt(plaintext, for: ProtocolAddress(name: address.account, deviceId: address.deviceId))
+    }
+
+    func sealedEncrypt(_ plaintext: Data, for address: DeviceAddress, senderCertificate: Data) throws -> Data {
+        try engine.sealedEncrypt(plaintext, for: ProtocolAddress(name: address.account, deviceId: address.deviceId),
+                                 senderCertificate: senderCertificate)
+    }
+
+    func sealedGroupEncrypt(_ plaintext: Data, distributionId: UUID, senderCertificate: Data,
+                            recipients: [DeviceAddress]) throws -> [Data] {
+        try engine.sealedGroupEncrypt(
+            plaintext, distributionId: distributionId, senderCertificate: senderCertificate,
+            recipients: recipients.map { try ProtocolAddress(name: $0.account, deviceId: $0.deviceId) }
+        )
+    }
+
+    func senderKeyDistributionMessage(distributionId: UUID) throws -> Data {
+        try engine.senderKeyDistributionMessage(distributionId: distributionId)
+    }
+}
+
+/// The stored chat messages behind the Outbox's queue.
+extension MessagingService: OutboxMessageSource {
+    func outgoingMessageState(_ messageId: String) -> OutgoingMessageState? {
+        guard let row = try? storage.database.query(
+            "SELECT timestamp, status FROM messages WHERE id = ? AND is_outgoing = 1", [.text(messageId)]).first,
+            let timestamp = row[0].int64,
+            let status = row[1].string.flatMap(MessageStatus.init(rawValue:))
+        else { return nil }
+        return OutgoingMessageState(timestamp: timestamp, status: status)
+    }
+
+    func resendMessage(_ messageId: String) async -> Bool {
+        guard let row = try? storage.database.query(
+            "SELECT conversation_id FROM messages WHERE id = ? AND is_outgoing = 1", [.text(messageId)]).first,
+            let conversationId = row[0].string,
+            let message = (try? storage.messages.messages(in: conversationId, limit: 500))?
+                .first(where: { $0.id == messageId })
+        else { return false }
+        await retrySend(message)
+        return true
+    }
+
+    func sendScheduledMessage(_ message: ScheduledSend) async {
+        await sendMessage(message.body, in: message.conversationId)
+    }
+
+    func willSendToGroup(_ group: OutboxGroup) async {
+        guard let stored = try? storage.messages.group(id: group.id) else { return }
+        await distributeProfileToGroupMembersIfNeeded(group: stored)
+    }
+
+    func isPermanentSendFailure(_ error: Error) -> Bool {
+        error is SafetyNumberChangedError || error is MessagingError || error is GroupError
     }
 }

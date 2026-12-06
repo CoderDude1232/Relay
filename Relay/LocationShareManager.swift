@@ -139,7 +139,7 @@ final class LocationShareManager: NSObject, CLLocationManagerDelegate {
             exp: Int64(exp.timeIntervalSince1970 * 1000),
             stop: false
         )
-        await service.sendLiveLocation(payload.encode(), in: convId, wake: false)
+        await service.sendLiveLocation(payload.encode(), in: convId, isUpdate: true)
     }
 
     private func sendStop(conversationId: String) {
@@ -151,7 +151,7 @@ final class LocationShareManager: NSObject, CLLocationManagerDelegate {
             exp: Int64(Date().timeIntervalSince1970 * 1000),
             stop: true
         )
-        Task { await service.sendLiveLocation(payload.encode(), in: conversationId, wake: false) }
+        Task { await service.sendLiveLocation(payload.encode(), in: conversationId, isUpdate: true) }
     }
 
     // MARK: - Incoming payloads
