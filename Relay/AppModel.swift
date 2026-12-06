@@ -1558,11 +1558,9 @@ final class AppModel {
         }
     }
 
+    /// The one database location, shared with the NSE (RelayStore).
     private static func databaseURL(suffix: String = "") -> URL {
-        let container = FileManager.default
-            .containerURL(forSecurityApplicationGroupIdentifier: appGroupId)
-            ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return container.appendingPathComponent("relay.db\(suffix)")
+        RelayStore.databaseURL(appGroupId: appGroupId, suffix: suffix)
     }
 
     // MARK: - Errors
