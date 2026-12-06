@@ -291,37 +291,6 @@ final class MessagingService {
 
     // MARK: - Lifecycle
 
-    /// A 1:1 OFFER or a GROUP_RING the NSE decrypted, kept for the app to
-    /// replay after the VoIP push wakes it.
-    private struct PendingCallOffer: Codable {
-        let callId: String
-        let callerAccount: String
-        let sdp: String
-        var isGroupRing: Bool? = nil
-        var groupId: String? = nil
-        var ice: String? = nil
-        var participants: [String]? = nil
-    }
-
-    private static let pendingCallOfferPrefix = "pending-call-offer:"
-
-    /// Every call signal the NSE decrypted (OFFER, ICE, GROUP_RING, mesh
-    /// messages...), kept in arrival order for the app to replay. Without the
-    /// ICE candidates a call answered from the lock screen can't connect.
-    private struct PendingCallMessage: Codable {
-        let callId: String
-        let type: CallInfo.CallType
-        let sdp: String
-        let ice: String
-        let callerAccount: String
-        let groupId: String
-        let targetAccount: String
-        let participants: [String]
-        let receivedAt: Int64
-    }
-
-    private static let pendingCallMessagePrefix = "pending-call-msg:"
-
     /// For PushKitDelegate's VoIP token registration.
     var apiClient: RelayAPIClient { api }
 
@@ -439,47 +408,14 @@ final class MessagingService {
     /// decrypt them to suppress the generic banner), so answering from CallKit
     /// can still send an ANSWER.
     func replayPendingCallOffers() async {
-        let rows = (try? storage.database.query(
-            "SELECT key, value FROM kv WHERE key LIKE ?",
-            [.text(Self.pendingCallOfferPrefix + "%")]
-        )) ?? []
-
-        for row in rows {
-            guard let key = row.first?.string,
-                  let data = row.dropFirst().first?.data,
-                  let offer = try? JSONDecoder().decode(PendingCallOffer.self, from: data)
-            else { continue }
-
-            let isGroupRing = offer.isGroupRing == true
-            await onCallMessage?(CallInfo(
-                callId: offer.callId,
-                type: isGroupRing ? .groupRing : .offer,
-                sdp: offer.sdp,
-                ice: offer.ice ?? "",
-                callerAccount: offer.callerAccount,
-                groupId: offer.groupId ?? "",
-                participants: offer.participants ?? []
-            ))
-            try? storage.database.run("DELETE FROM kv WHERE key = ?", [.text(key)])
+        for (key, call) in PendingCallStore.offers(in: storage) {
+            await onCallMessage?(call)
+            PendingCallStore.remove(key, from: storage)
         }
-
         // Then every other signal, in the order the NSE received it.
-        let messages = (try? storage.database.query(
-            "SELECT key, value FROM kv WHERE key LIKE ? ORDER BY key",
-            [.text(Self.pendingCallMessagePrefix + "%")]
-        )) ?? []
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        for row in messages {
-            guard let key = row.first?.string else { continue }
-            try? storage.database.run("DELETE FROM kv WHERE key = ?", [.text(key)])
-            guard let data = row.dropFirst().first?.data,
-                  let m = try? JSONDecoder().decode(PendingCallMessage.self, from: data),
-                  now - m.receivedAt < 120_000   // a call signal older than this is moot
-            else { continue }
-            await onCallMessage?(CallInfo(
-                callId: m.callId, type: m.type, sdp: m.sdp, ice: m.ice, callerAccount: m.callerAccount,
-                groupId: m.groupId, targetAccount: m.targetAccount, participants: m.participants
-            ))
+        for (key, call) in PendingCallStore.messages(in: storage) {
+            PendingCallStore.remove(key, from: storage)
+            if let call { await onCallMessage?(call) }
         }
     }
 
@@ -985,14 +921,18 @@ final class MessagingService {
     /// the queue on opening. Only live messages get the in-app banner, sound
     /// and haptic; queued ones were already announced by their push.
     private func applyProcessed(_ result: ProcessedEnvelope, outerSender: String, live: Bool = false) async {
+        // The processor may have just recorded the sender's certificate-
+        // attested username; drop any memoized fallback name first.
+        if let peer = result.peerAccount { nameCache[peer] = nil }
+        let decision = IncomingPolicy.decide(result, context: incomingContext)
         // A cached page could show an edited, unsent or expired message for a
         // moment; anything arriving for a chat drops its page.
         if let conversationId = result.conversationId, conversationId != activeConversationId {
             forgetMessagePage(conversationId)
         }
-        if result.removesNotifications, let conversationId = result.conversationId {
-            removeDeliveredNotifications(forConversations: [conversationId],
-                                         messageIds: result.removedMessageId.map { [$0] })
+        if let removal = decision.removal {
+            removeDeliveredNotifications(forConversations: [removal.conversationId],
+                                         messageIds: removal.messageId.map { [$0] })
         }
         do {
             if let timestamp = result.sideEffects.deliveryReceiptTimestamp {
@@ -1001,9 +941,6 @@ final class MessagingService {
                 // authenticated by decryption.
                 await sendReceipt(.delivery, timestamps: [timestamp], toPeer: result.peerAccount ?? outerSender, groupId: groupId)
             }
-            // The processor may have just recorded the sender's certificate-
-            // attested username; drop any memoized fallback name.
-            if let peer = result.peerAccount { nameCache[peer] = nil }
             if let typingStarted = result.typingStarted {
                 applyPeerTyping(started: typingStarted, peerAccount: result.peerAccount,
                                 groupConversationId: result.conversationId)
@@ -1016,13 +953,8 @@ final class MessagingService {
                                        text: Self.bannerText(note.body))
                 }
                 // @mentions still notify in muted conversations.
-                if let body = result.notification?.body,
-                   let me = username,
-                   Mentions.contains(body, username: me),
-                   isConversationMuted(conversationId),
-                   activeConversationId != conversationId
-                {
-                    postMentionNotification(body: body, senderAccount: result.peerAccount ?? "", conversationId: conversationId)
+                if let mention = decision.mention, activeConversationId != conversationId {
+                    postMentionNotification(mention)
                 }
             }
             if let conversationId = result.conversationId {
@@ -1034,14 +966,12 @@ final class MessagingService {
                 }
                 // Special-prefix messages (notepad, location). Use this envelope's
                 // body; `activeMessages` refreshes asynchronously and is stale here.
-                if result.outcome == .stored, let body = result.notification?.body {
-                    if body.hasPrefix(notepadPrefix) {
-                        let content = String(body.dropFirst(notepadPrefix.count))
-                        setNotepadContent(content, for: conversationId)
-                    } else if let payload = LocationPayload.decode(body) {
-                        LocationShareManager.shared.handleIncoming(
-                            payload: payload, fromConversation: conversationId)
-                    }
+                if let content = decision.notepadContent {
+                    setNotepadContent(content, for: conversationId)
+                } else if result.outcome == .stored, let body = result.notification?.body,
+                          let payload = LocationPayload.decode(body) {
+                    LocationShareManager.shared.handleIncoming(
+                        payload: payload, fromConversation: conversationId)
                 }
             }
             if result.pollVoteInfo != nil, let conversationId = result.conversationId {
@@ -1056,7 +986,7 @@ final class MessagingService {
                 // not hold up the call signals queued behind it.
                 Task { await self.applyPeerProfile(profile) }
             }
-            if let callInfo = result.callInfo {
+            if let callInfo = decision.callSignal {
                 await onCallMessage?(callInfo)
             }
             if let shot = result.screenshotAlert {
@@ -1911,11 +1841,8 @@ final class MessagingService {
     }
 
     private func resolveDisplayName(forAccount account: String) -> String {
-        if let nick = nickname(forAccount: account) { return nick }
-        if let stored = (try? storage.messages.peerProfile(account: account)) ?? nil,
-           let name = stored.displayName, !name.isEmpty { return name }
-        if let name = username(forAccount: account) { return name }
-        return String(account.prefix(8))
+        DisplayNames.resolve(account: account, username: username(forAccount: account), in: storage)
+            ?? String(account.prefix(8))
     }
 
     /// The username only, without nickname or prefix fallback.
@@ -1928,9 +1855,7 @@ final class MessagingService {
 
     /// User-set display-name override, stored in kv by account id.
     func nickname(forAccount account: String) -> String? {
-        (try? storage.database.query(
-            "SELECT value FROM kv WHERE key = ?", [.text("nick:\(account)")]
-        ).first?.first?.data).flatMap { $0 }.flatMap { String(bytes: $0, encoding: .utf8) }
+        DisplayNames.nickname(forAccount: account, in: storage)
     }
 
     /// An empty name clears the override.
@@ -4755,23 +4680,34 @@ final class MessagingService {
     private func startPresencePolling(peer: String) {}
     private func stopPresencePolling() {}
 
-    private func postMentionNotification(body: String, senderAccount: String, conversationId: String) {
-        // The same rules as the notification extension: nothing for a hidden
-        // chat or a request, and no text where previews are off, a Face ID
-        // lock is set or messages disappear.
-        guard !PanicModeManager.shared.isHidden(conversationId),
-              let conv = conversations.first(where: { $0.id == conversationId }), !conv.isRequest
-        else { return }
+    /// Shows the Incoming policy's alert for an @mention in a muted chat.
+    private func postMentionNotification(_ mention: IncomingAlert) {
         let content = UNMutableNotificationContent()
-        let preview = NotificationPreviewSetting.current
-        let textAllowed = preview.showsContent && !conv.hidePreviews && !conv.requireBiometricChat && conv.disappearingSeconds == 0
-        content.title = "You were mentioned"
-        content.body = textAllowed ? Spoilers.redact(body)
-            : (preview.showsSenderName ? "by \(displayName(forAccount: senderAccount))" : "")
+        content.title = mention.title
+        content.body = mention.body
         content.sound = .default
-        let id = "mention-\(senderAccount)-\(Int64(Date().timeIntervalSince1970 * 1000))"
+        let id = "mention-\(mention.senderAccount)-\(Int64(Date().timeIntervalSince1970 * 1000))"
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        )
+    }
+
+    /// What the Incoming policy reads, answered from this service's state.
+    private var incomingContext: IncomingContext {
+        IncomingContext(
+            previewLevel: PreviewLevel(rawValue: NotificationPreviewSetting.current.rawValue) ?? .defaultValue,
+            ownUsername: username,
+            isBlocked: { [blockedAccounts] in blockedAccounts.contains($0) },
+            isMuted: { [weak self] in self?.isConversationMuted($0) ?? false },
+            isPanicHidden: { PanicModeManager.shared.isHidden($0) },
+            conversation: { [weak self] id in
+                self?.conversations.first(where: { $0.id == id }).map {
+                    ConversationFacts(isRequest: $0.isRequest,
+                                      hidesPreviews: $0.hidePreviews || $0.requireBiometricChat,
+                                      disappears: $0.disappearingSeconds != 0)
+                }
+            },
+            displayName: { [weak self] in self?.displayName(forAccount: $0) }
         )
     }
 
@@ -4862,9 +4798,7 @@ final class MessagingService {
     }
 
     func isConversationMuted(_ id: String) -> Bool {
-        guard let expiry = muteExpiries[id] else { return false }
-        if expiry == Int64.max { return true }
-        return expiry > Int64(Date().timeIntervalSince1970 * 1000)
+        muteExpiries[id].map { RelayStore.isMuteActive(expiry: $0) } ?? false
     }
 
     // seconds: 0 = unmute, -1 = forever, >0 = duration from now
@@ -4903,17 +4837,11 @@ final class MessagingService {
             saveMuteExpiries()
             return
         }
-        if let data = ud?.data(forKey: "relay.muteExpiries"),
-           let decoded = try? JSONDecoder().decode([String: Int64].self, from: data) {
-            let now = Int64(Date().timeIntervalSince1970 * 1000)
-            muteExpiries = decoded.filter { $0.value == Int64.max || $0.value > now }
-        }
+        muteExpiries = RelayStore.muteExpiries(defaults: ud).filter { RelayStore.isMuteActive(expiry: $0.value) }
     }
 
     private func saveMuteExpiries() {
-        if let data = try? JSONEncoder().encode(muteExpiries) {
-            UserDefaults(suiteName: AppModel.appGroupId)?.set(data, forKey: "relay.muteExpiries")
-        }
+        RelayStore.saveMuteExpiries(muteExpiries, defaults: UserDefaults(suiteName: AppModel.appGroupId))
     }
 
     var sendReadReceipts: Bool {
@@ -5216,12 +5144,7 @@ final class MessagingService {
     }
 
     private func loadBlockedAccounts() {
-        guard let data = (try? storage.database.query(
-            "SELECT value FROM kv WHERE key = 'relay.blockedAccounts'"
-        ).first?.first?.data) ?? nil,
-              let list = try? JSONDecoder().decode([String].self, from: data)
-        else { return }
-        blockedAccounts = Set(list)
+        blockedAccounts = RelayStore.blockedAccounts(in: storage)
     }
 
     private func saveBlockedAccounts() {
