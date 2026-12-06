@@ -181,18 +181,14 @@ struct RelayApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .background:
-                        PinLockManager.shared.didEnterBackground(
-                            model: model, inCall: appDelegate.callManager.needsSignalingConnection)
-                        if !appDelegate.callManager.needsSignalingConnection {
-                            model.enterBackground()
-                            appDelegate.scheduleBackgroundRefresh()
-                        }
+                        let inCall = appDelegate.callManager.needsSignalingConnection
+                        model.didEnterBackground(inCall: inCall)
+                        if !inCall { appDelegate.scheduleBackgroundRefresh() }
                         // Refresh the message history backup (at most every few hours).
                         if case .ready(let service) = model.phase {
                             Task { await service.backUpHistoryIfDue() }
                         }
                     case .active:
-                        PanicModeManager.shared.applyControlLockIfRequested()
                         FocusFilterState.shared.reload()
                         NotificationPermission.shared.refresh()
                         model.enterForeground()
@@ -343,7 +339,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
         pushKitDelegate.start(callManager: callManager)
         WatchBridge.shared.activate(appDelegate: self)
-        PanicModeManager.shared.observeControlLock()
         UNUserNotificationCenter.current().delegate = self
         // Both actions act on the account without opening the app, so require
         // an unlocked device; otherwise anyone holding a locked phone could reply.

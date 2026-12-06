@@ -2,44 +2,14 @@
 //  PinLockView.swift
 //  Relay
 //
-//  The Relay PIN screen (PinLockManager), in its own window above the app and
-//  its sheets, like the Face ID lock (PrivacyShield). The distress PIN is
-//  typed here too and looks the same as unlocking.
+//  The Relay PIN screen (AppLock), shown by AppLockShield in its own window
+//  above the app and its sheets. The distress PIN is typed here too and looks
+//  the same as unlocking.
 //
 
+import AppLock
 import SwiftUI
 import UIKit
-
-@MainActor
-final class PinLockShield {
-    static let shared = PinLockShield()
-    private var window: UIWindow?
-
-    func update(locked: Bool, model: AppModel) {
-        guard locked else {
-            window?.isHidden = true
-            window = nil
-            return
-        }
-        // Don't leave a half-typed message showing in the keyboard.
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        guard window == nil else { window?.isHidden = false; return }
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive })
-            ?? scenes.first(where: { $0.activationState == .foregroundInactive })
-            ?? scenes.first
-        else { return }
-        let window = UIWindow(windowScene: scene)
-        // Above the app-switcher blur and the Face ID lock.
-        window.windowLevel = .alert + 2
-        let host = UIHostingController(rootView: PinLockView().environment(model))
-        host.view.backgroundColor = .systemBackground
-        host.view.accessibilityViewIsModal = true
-        window.rootViewController = host
-        window.isHidden = false
-        self.window = window
-    }
-}
 
 struct PinLockView: View {
     @Environment(AppModel.self) private var model
@@ -171,7 +141,7 @@ struct PinLockView: View {
         working = true
         message = nil
         Task {
-            let result = await PinLockManager.shared.unlock(pin: entered, model: model)
+            let result = await model.appLock.unlock(.pin(entered))
             working = false
             pin = ""
             switch result {
@@ -191,7 +161,7 @@ struct PinLockView: View {
                 message = Self.waitText(date)
             case .needsInternet:
                 message = "Connect to the internet to unlock Relay."
-            case .erased:
+            case .erased, .cancelled:
                 message = nil
             case .failed(let text):
                 message = text
