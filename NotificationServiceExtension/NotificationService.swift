@@ -15,37 +15,6 @@ import SecureStorage
 import UserNotifications
 
 class NotificationService: UNNotificationServiceExtension {
-    /// A 1:1 OFFER or a GROUP_RING the NSE decrypted, kept for the app to
-    /// replay after the VoIP push wakes it.
-    private struct PendingCallOffer: Codable {
-        let callId: String
-        let callerAccount: String
-        let sdp: String
-        var isGroupRing: Bool? = nil
-        var groupId: String? = nil
-        var ice: String? = nil
-        var participants: [String]? = nil
-    }
-
-    private static let pendingCallOfferPrefix = "pending-call-offer:"
-
-    /// Every call signal the NSE decrypted (OFFER, ICE, GROUP_RING, mesh
-    /// messages...), kept in arrival order for the app to replay. Without the
-    /// ICE candidates a call answered from the lock screen can't connect.
-    private struct PendingCallMessage: Codable {
-        let callId: String
-        let type: CallInfo.CallType
-        let sdp: String
-        let ice: String
-        let callerAccount: String
-        let groupId: String
-        let targetAccount: String
-        let participants: [String]
-        let receivedAt: Int64
-    }
-
-    private static let pendingCallMessagePrefix = "pending-call-msg:"
-
     private var contentHandler: ((UNNotificationContent) -> Void)?
     private var bestAttemptContent: UNMutableNotificationContent?
     /// The message shown was sent with "Send Without Sound".
@@ -86,15 +55,17 @@ class NotificationService: UNNotificationServiceExtension {
         contentHandler: @escaping (UNNotificationContent) -> Void
     ) {
         switch outcome {
-        case .show(_, _, let conversationId, _, _, _) where !conversationId.isEmpty
-            && PanicHiddenChats.load().contains(conversationId):
+        case .show(let alert) where !alert.conversationId.isEmpty
+            && PanicHiddenChats.load().contains(alert.conversationId):
             // Hidden by Panic Mode: nothing on the lock screen, no Siri donation.
             contentHandler(UNMutableNotificationContent())
-        case .show(let title, let body, let conversationId, let senderAccount, let messageId, let missedCall):
+        case .show(let alert):
+            let title = alert.title, conversationId = alert.conversationId
+            let senderAccount = alert.senderAccount, messageId = alert.messageId
             // Sender, preview, and the conversation id for tap-to-navigate.
             content.title = title
-            content.body = body
-            content.categoryIdentifier = missedCall ? "RELAY_MISSED_CALL" : "RELAY_MESSAGE"
+            content.body = alert.body
+            content.categoryIdentifier = alert.missedCall ? "RELAY_MISSED_CALL" : "RELAY_MESSAGE"
             // Stacked notifications read "3 more messages from <name>", only
             // when the name may be shown at all.
             if !conversationId.isEmpty, title != "Relay", title != "New Message" {
@@ -120,7 +91,7 @@ class NotificationService: UNNotificationServiceExtension {
             // Wrap in INSendMessageIntent so iOS shows the sender's avatar, but only
             // when the preview level allows the name. In "none" mode nothing about
             // the sender goes to the system.
-            guard Self.previewLevel(defaults: UserDefaults(suiteName: RelayStore.appGroupId)) != "none",
+            guard PreviewLevel(defaults: UserDefaults(suiteName: RelayStore.appGroupId)).showsSenderName,
                   !senderAccount.isEmpty, !conversationId.isEmpty
             else {
                 contentHandler(content)
@@ -151,11 +122,6 @@ class NotificationService: UNNotificationServiceExtension {
     }
 
     // MARK: - Communication Notification enrichment
-
-    /// The app-wide preview level; name only if never set.
-    private static func previewLevel(defaults: UserDefaults?) -> String {
-        defaults?.string(forKey: "relay.notificationPrivacy") ?? "nameOnly"
-    }
 
     /// Builds a communication notification. The donated intent carries no
     /// message content, since iOS keeps donations outside Relay's encryption,
@@ -220,8 +186,7 @@ class NotificationService: UNNotificationServiceExtension {
     static let messageIdKey = "relayMessageId"
 
     private enum DecryptOutcome {
-        case show(title: String, body: String, conversationId: String, senderAccount: String, messageId: String = "",
-                  missedCall: Bool = false)
+        case show(IncomingAlert)
         case suppress // decrypted, but nothing to show
     }
 
@@ -269,7 +234,7 @@ class NotificationService: UNNotificationServiceExtension {
         }
         // Still held: the app will process the (still queued) envelope.
         guard let result else { return Self.pendingMessageOutcome }
-        return outcome(for: result, storage: storage, appGroupId: appGroupId, account: account)
+        return outcome(for: result, storage: storage, account: account)
     }
 
     // Contentless push: the payload carries no message data at all, only a
@@ -280,8 +245,8 @@ class NotificationService: UNNotificationServiceExtension {
     /// control payloads, and every call signal for the app to replay.
     private func persistForApp(_ result: ProcessedEnvelope, envelopeId: String, in storage: SecureStore) {
         PendingControlStore.persist(result, envelopeId: envelopeId, in: storage)
-        if let callInfo = result.callInfo {
-            savePendingCallMessage(callInfo, in: storage)
+        if let callInfo = IncomingPolicy.callSignal(in: result) {
+            PendingCallStore.save(callInfo, in: storage)
         }
     }
 
@@ -296,7 +261,7 @@ class NotificationService: UNNotificationServiceExtension {
     /// could be from one of them.
     private static var pendingMessageOutcome: DecryptOutcome {
         PanicHiddenChats.load().isEmpty
-            ? .show(title: "Relay", body: "New message", conversationId: "", senderAccount: "")
+            ? .show(.pending)
             : .suppress
     }
 
@@ -382,225 +347,34 @@ class NotificationService: UNNotificationServiceExtension {
             // envelopes never queue.
             try? await api.ackMessage(envelopeId: envelope.id)
             guard let result else { continue }
-            if let mapped = outcome(for: result, storage: storage, appGroupId: appGroupId, account: account) {
-                // Prefer a visible message over a suppress when the queue has several.
-                if case .show = mapped { latest = mapped }
-                else if latest == nil { latest = mapped }
-            }
+            let mapped = outcome(for: result, storage: storage, account: account)
+            // Prefer a visible message over a suppress when the queue has several.
+            if case .show = mapped { latest = mapped }
+            else if latest == nil { latest = mapped }
         }
         return latest
     }
 
-    private func outcome(
-        for result: ProcessedEnvelope,
-        storage: SecureStore,
-        appGroupId: String,
-        account: RelayAccount
-    ) -> DecryptOutcome? {
-        // An unsend or edit: drop the banner that shows the old text (and any
-        // in that chat that don't say which message they're for).
-        if result.removesNotifications, let conversationId = result.conversationId {
-            let center = UNUserNotificationCenter.current()
-            let removedId = result.removedMessageId
-            center.getDeliveredNotifications { delivered in
-                let stale = delivered.filter {
-                    guard $0.request.content.threadIdentifier == conversationId else { return false }
-                    guard let removedId, let shown = $0.request.content.userInfo[Self.messageIdKey] as? String else { return true }
-                    return shown == removedId
-                }
-                .map(\.request.identifier)
-                if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
+    /// Shows what the Incoming policy decided for one envelope.
+    private func outcome(for result: ProcessedEnvelope, storage: SecureStore, account: RelayAccount) -> DecryptOutcome {
+        let decision = IncomingPolicy.decide(result, context: .stored(in: storage, account: account))
+        if let removal = decision.removal { removeDelivered(removal) }
+        if decision.quiet { deliverQuietly = true }
+        if let entry = decision.recentChat {
+            RecentChatsStore.appendIncoming(conversationId: entry.conversationId, text: entry.text, sender: entry.sender)
+        }
+        return decision.alert.map(DecryptOutcome.show) ?? .suppress
+    }
+
+    private func removeDelivered(_ removal: NotificationRemoval) {
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { delivered in
+            let stale = delivered.filter {
+                removal.matches(threadIdentifier: $0.request.content.threadIdentifier,
+                                messageId: $0.request.content.userInfo[Self.messageIdKey] as? String)
             }
+            .map(\.request.identifier)
+            if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
         }
-        // HANGUP means the caller gave up before we answered: show a missed call.
-        // Other signalling goes through VoIP push and CallKit; suppress it here.
-        if let callInfo = result.callInfo {
-            if callInfo.type == .linkJoinRequest {
-                // Only for a link we created, with the right secret, so nobody can spam
-                // this banner. The app picks the request up via PendingControlStore.
-                let defaults = UserDefaults(suiteName: appGroupId)
-                guard let secret = CallLinkRecords.secret(forCallId: callInfo.callId, defaults: defaults),
-                      secret == callInfo.sdp
-                else { return .suppress }
-                let showName = Self.previewLevel(defaults: defaults) != "none"
-                let name = showName ? (callerDisplayName(for: callInfo.callerAccount, in: storage) ?? "Someone") : "Someone"
-                return .show(title: "Call link", body: "\(name) wants to join your call",
-                             conversationId: "", senderAccount: "")
-            }
-            if callInfo.type == .hangup {
-                // Missed-call banner, honouring the preview level. An unknown caller is
-                // just "Missed call", never an account id prefix.
-                let callerAccount = result.peerAccount ?? ""
-                // Only from someone we've accepted a chat with: anyone can send a
-                // HANGUP, and calls from requests don't ring in the first place.
-                let chatId = (try? storage.database.query(
-                    "SELECT id FROM conversations WHERE peer_account = ? AND group_id IS NULL AND accepted = 1",
-                    [.text(callerAccount)]
-                ))?.first?.first?.string
-                guard let chatId else { return .suppress }
-                // A chat hidden by Panic Mode leaves no banner.
-                if PanicHiddenChats.load().contains(chatId) { return .suppress }
-                let showName = Self.previewLevel(defaults: UserDefaults(suiteName: appGroupId)) != "none"
-                let name = showName ? (callerDisplayName(for: callerAccount, in: storage) ?? "Relay") : "Relay"
-                // The chat id (local only) lets Call Back and Message act on it;
-                // with previews off entirely, nothing ties the banner to a chat.
-                return .show(title: name, body: "Missed call",
-                             conversationId: showName ? chatId : "", senderAccount: "", missedCall: true)
-            }
-            return .suppress
-        }
-
-        guard let notification = result.notification else {
-            // The app may already have processed this envelope after a VoIP wake or
-            // reconnect. Duplicates, receipts, ICE and other invisible control
-            // messages shouldn't fall back to the server's "New message" placeholder.
-            return .suppress
-        }
-        // Hidden by Panic Mode: no banner at all. present() checks this too, but
-        // the "none" preview level below drops the conversation id first.
-        if PanicHiddenChats.load().contains(notification.conversationId) { return .suppress }
-        if notification.silent { deliverQuietly = true }
-        let defaults = UserDefaults(suiteName: appGroupId)
-        // Like the app, an @mention of us still shows in a muted conversation.
-        if RelayStore.isConversationMuted(notification.conversationId, defaults: defaults) {
-            let mentioned = account.username.map {
-                Mentions.contains(notification.body, username: $0)
-            } ?? false
-            if !mentioned { return .suppress }
-        }
-        // Notepad updates are stored as prefixed text; keep the marker out of
-        // the banner.
-        let previewBody = notification.body.hasPrefix(PendingControlStore.notepadPrefix)
-            ? "📝 Updated the shared notepad"
-            : notification.body == "__sticker__" ? "Sent a sticker"
-            : Spoilers.redact(notification.body)
-
-        // Never show any part of the sender's account id.
-        let title = displayName(for: notification.conversationId, in: storage) ?? "Relay"
-
-        // The app-level setting takes precedence. "nameOnly" redacts content,
-        // "none" hides name and content. Per-conversation hidePreviews forces
-        // "nameOnly".
-        let globalPrivacy = Self.previewLevel(defaults: defaults)
-        let convHidePreviews = conversationHidesPreviews(notification.conversationId, in: storage)
-        let effectivePrivacy = (globalPrivacy == "none") ? "none"
-                             : (globalPrivacy == "nameOnly" || convHidePreviews) ? "nameOnly"
-                             : "full"
-
-        // A stranger's first messages never show their text on the lock screen.
-        let isRequest = ((try? storage.database.query(
-            "SELECT accepted FROM conversations WHERE id = ?", [.text(notification.conversationId)]
-        ).first?.first?.int64) ?? 1) == 0
-        if isRequest {
-            return .show(title: globalPrivacy == "none" ? "Relay" : title, body: "Sent you a message request",
-                         conversationId: notification.conversationId, senderAccount: notification.senderAccount,
-                         messageId: notification.messageId)
-        }
-
-        // Disappearing chats stay out of the snapshot: it would outlive the timer.
-        let disappearing = ((try? storage.database.query(
-            "SELECT disappearing_seconds FROM conversations WHERE id = ?", [.text(notification.conversationId)]
-        ).first?.first?.int64) ?? 0) > 0
-        if !convHidePreviews, !disappearing {
-            let text = notification.body.hasPrefix(PendingControlStore.notepadPrefix)
-                ? previewBody
-                : RecentChatsSnapshot.previewText(body: notification.body, attachmentType: nil)
-            RecentChatsStore.appendIncoming(
-                conversationId: notification.conversationId,
-                text: text,
-                sender: callerDisplayName(for: notification.senderAccount, in: storage)
-            )
-        }
-
-        switch effectivePrivacy {
-        case "none":
-            return .show(title: "New Message", body: "You have a new message",
-                         conversationId: "", senderAccount: "")
-        case "nameOnly":
-            return .show(title: title, body: "New Message",
-                         conversationId: notification.conversationId, senderAccount: notification.senderAccount,
-                         messageId: notification.messageId)
-        default:
-            return .show(
-                title: title,
-                body: previewBody,
-                conversationId: notification.conversationId,
-                senderAccount: notification.senderAccount,
-                messageId: notification.messageId
-            )
-        }
-    }
-
-    private func savePendingCallMessage(_ callInfo: CallInfo, in storage: SecureStore) {
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        let message = PendingCallMessage(
-            callId: callInfo.callId, type: callInfo.type, sdp: callInfo.sdp, ice: callInfo.ice,
-            callerAccount: callInfo.callerAccount, groupId: callInfo.groupId,
-            targetAccount: callInfo.targetAccount, participants: callInfo.participants, receivedAt: now
-        )
-        guard let data = try? JSONEncoder().encode(message) else { return }
-        // Zero-padded time first, so keys sort in arrival order.
-        let key = Self.pendingCallMessagePrefix + String(format: "%015lld-", now) + UUID().uuidString
-        try? storage.database.run("INSERT INTO kv (key, value) VALUES (?, ?)", [.text(key), .blob(data)])
-    }
-
-    private func savePendingCallOffer(_ callInfo: CallInfo, in storage: SecureStore) {
-        let isGroupRing = callInfo.type == .groupRing
-        let pending = PendingCallOffer(
-            callId: callInfo.callId,
-            callerAccount: callInfo.callerAccount,
-            sdp: callInfo.sdp,
-            isGroupRing: isGroupRing ? true : nil,
-            groupId: isGroupRing ? callInfo.groupId : nil,
-            ice: isGroupRing ? callInfo.ice : nil,
-            participants: isGroupRing ? callInfo.participants : nil
-        )
-        guard let data = try? JSONEncoder().encode(pending) else { return }
-        try? storage.database.run(
-            "INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
-            [.text(Self.pendingCallOfferPrefix + callInfo.callId), .blob(data)]
-        )
-    }
-
-    /// Previews off, or the chat needs Face ID to open: either way its text
-    /// stays off the lock screen (and out of the Siri/notification snapshot).
-    private func conversationHidesPreviews(_ conversationId: String, in storage: SecureStore) -> Bool {
-        guard !conversationId.isEmpty,
-              let row = (try? storage.database.query(
-                  "SELECT hide_previews, require_biometric_chat FROM conversations WHERE id = ?", [.text(conversationId)]
-              ).first) ?? nil
-        else { return false }
-        return (row[0].int64 ?? 0) != 0 || (row[1].int64 ?? 0) != 0
-    }
-
-    private func displayName(for conversationId: String, in storage: SecureStore) -> String? {
-        guard let row = (try? storage.database.query(
-            "SELECT peer_account, peer_username FROM conversations WHERE id = ?",
-            [.text(conversationId)]
-        ).first) ?? nil else { return nil }
-        let account = row[0].string ?? ""
-        let username = row[1].string
-        return resolvedName(forAccount: account, fallback: username, in: storage)
-    }
-
-    private func callerDisplayName(for account: String, in storage: SecureStore) -> String? {
-        let username = (try? storage.database.query(
-            "SELECT peer_username FROM conversations WHERE peer_account = ?", [.text(account)]
-        ).first?.first?.string) ?? nil
-        return resolvedName(forAccount: account, fallback: username, in: storage)
-    }
-
-    // Same order as MessagingService.resolveDisplayName: nickname (kv),
-    // profile display name, username.
-    private func resolvedName(forAccount account: String, fallback: String?, in storage: SecureStore) -> String? {
-        if !account.isEmpty,
-           let nick = (try? storage.database.query(
-               "SELECT value FROM kv WHERE key = ?", [.text("nick:\(account)")]
-           ).first?.first?.string) ?? nil, !nick.isEmpty { return nick }
-        if !account.isEmpty,
-           let name = (try? storage.database.query(
-               "SELECT display_name FROM profiles WHERE account_id = ?", [.text(account)]
-           ).first?.first?.string) ?? nil, !name.isEmpty { return name }
-        return fallback
     }
 }

@@ -43,8 +43,8 @@ public enum PendingControlStore {
             items.append(.deliveryReceipt(peerAccount: peer, conversationId: result.conversationId, timestamp: ts))
         }
         if result.outcome == .stored, let conversationId = result.conversationId,
-           let body = result.notification?.body, body.hasPrefix(notepadPrefix) {
-            items.append(.notepad(conversationId: conversationId, content: String(body.dropFirst(notepadPrefix.count))))
+           let body = result.notification?.body, let content = IncomingPolicy.notepadContent(of: body) {
+            items.append(.notepad(conversationId: conversationId, content: content))
         }
         if let update = result.groupUpdate {
             items.append(.groupUpdate(update, authenticatedSender: result.peerAccount))
@@ -126,12 +126,31 @@ extension RelayStore {
     /// The older `relay.mutedConversationIds` array is also honoured.
     public static func isConversationMuted(_ conversationId: String, defaults: UserDefaults?) -> Bool {
         guard !conversationId.isEmpty, let defaults else { return false }
-        if let data = defaults.data(forKey: "relay.muteExpiries"),
-           let expiries = try? JSONDecoder().decode([String: Int64].self, from: data),
-           let expiry = expiries[conversationId] {
-            if expiry == Int64.max { return true }
-            if expiry > Int64(Date().timeIntervalSince1970 * 1000) { return true }
+        if let expiry = muteExpiries(defaults: defaults)[conversationId],
+           isMuteActive(expiry: expiry) {
+            return true
         }
         return defaults.stringArray(forKey: "relay.mutedConversationIds")?.contains(conversationId) ?? false
+    }
+
+    static let muteExpiriesKey = "relay.muteExpiries"
+
+    /// Every saved mute, `[conversationId: ms]`, expired ones included.
+    public static func muteExpiries(defaults: UserDefaults?) -> [String: Int64] {
+        guard let data = defaults?.data(forKey: muteExpiriesKey),
+              let decoded = try? JSONDecoder().decode([String: Int64].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+
+    public static func saveMuteExpiries(_ expiries: [String: Int64], defaults: UserDefaults?) {
+        if let data = try? JSONEncoder().encode(expiries) {
+            defaults?.set(data, forKey: muteExpiriesKey)
+        }
+    }
+
+    /// `Int64.max` mutes forever; otherwise until that time (ms).
+    public static func isMuteActive(expiry: Int64, now: Date = Date()) -> Bool {
+        expiry == Int64.max || expiry > Int64(now.timeIntervalSince1970 * 1000)
     }
 }
