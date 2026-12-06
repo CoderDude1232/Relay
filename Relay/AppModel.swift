@@ -6,6 +6,7 @@
 //  encrypted database, and moves the app between onboarding and messaging.
 //
 
+import AppLock
 import CryptoCore
 import CryptoKit
 import Foundation
@@ -164,6 +165,25 @@ final class AppModel {
     private let keychain = KeychainSecureStore(
         configuration: KeychainConfiguration(accessGroup: appGroupId)
     )
+    /// Everything that locks Relay: the PIN lock, the distress PIN, the Face ID
+    /// screen lock and the Panic Mode control. This model is its database.
+    let appLock: AppLock
+    @ObservationIgnored private var lockShield: AppLockShield?
+    @ObservationIgnored private var panicControl: PanicControlObserver?
+
+    init() {
+        appLock = AppLock(
+            keychain: KeychainSecureStore(configuration: KeychainConfiguration(accessGroup: Self.appGroupId)),
+            authenticator: BiometricAuthenticator(),
+            panicControlRequestedAt: { PanicModeManager.controlLockRequestedAt }
+        )
+        let shield = AppLockShield(model: self)
+        lockShield = shield
+        appLock.database = self
+        appLock.presenter = shield
+        appLock.hiddenChats = PanicModeManager.shared
+        panicControl = PanicControlObserver(appLock: appLock)
+    }
     /// Certificate-pinned session shared by every relay connection.
     /// Follows the proxy setting (RelayTLS rebuilds it when that changes).
     private var session: URLSession { RelayTLS.sharedSession }
@@ -194,14 +214,9 @@ final class AppModel {
                 return
             }
             let saved = try JSONDecoder().decode(SavedAccount.self, from: data)
-            if (try? keychain.isDatabaseKeyForgotten()) == true {
-                PinLockManager.shared.showLock()
-                phase = .pinLocked
-                return
-            }
-            // "Ask" mode: nothing opens until the PIN is entered (every launch
-            // starts locked), so a background launch leaves the database shut.
-            if PinLockManager.shared.mode == .ask, PinLockManager.shared.isLocked {
+            // The Relay PIN comes first: the key was forgotten (Forget mode),
+            // or Ask mode's every launch.
+            guard appLock.mayOpenDatabase() else {
                 phase = .pinLocked
                 return
             }
@@ -288,7 +303,14 @@ final class AppModel {
     /// Keeps the WebSocket alive for ~25s after backgrounding so quick app
     /// switches reconnect instantly. After that the socket closes, the relay
     /// marks the device offline, and APNs takes over.
-    func enterBackground() {
+    /// Relay left the screen. App Lock goes first: it may close the database,
+    /// and what's below only keeps a running service alive.
+    func didEnterBackground(inCall: Bool) {
+        appLock.didEnterBackground(inCall: inCall)
+        if !inCall { enterBackground() }
+    }
+
+    private func enterBackground() {
         backgroundDisconnectTask?.cancel()
         // Receipts and sync copies waiting out their random delay go now,
         // while there's still time to send them.
@@ -1424,50 +1446,21 @@ final class AppModel {
         phase = .onboarding
     }
 
-    // MARK: - Relay PIN lock
+    // MARK: - Relay PIN lock (AppLock's database)
 
     var keychainStore: KeychainSecureStore { keychain }
 
-    /// The relay client while no service runs (the database is locked): the
-    /// saved account's credentials, signed with the device key, over the tunnel.
-    func lockedAPIClient() -> RelayAPIClient? {
-        guard let data = try? keychain.loadSecret(for: Self.accountSecretName),
-              let saved = try? JSONDecoder().decode(SavedAccount.self, from: data) else { return nil }
-        return RelayAPIClient(baseURL: saved.serverURL, credentials: savedCredentials(saved), session: session,
-                              signer: DeviceAuthSigner(keychain: keychain))
-    }
-
-    var lockedCredentials: RelayCredentials? {
-        guard let data = try? keychain.loadSecret(for: Self.accountSecretName),
-              let saved = try? JSONDecoder().decode(SavedAccount.self, from: data) else { return nil }
-        return savedCredentials(saved)
+    private func savedAccount() -> SavedAccount? {
+        guard let data = try? keychain.loadSecret(for: Self.accountSecretName) else { return nil }
+        return try? JSONDecoder().decode(SavedAccount.self, from: data)
     }
 
     private func savedCredentials(_ saved: SavedAccount) -> RelayCredentials {
         RelayCredentials(accountId: saved.accountId, deviceId: saved.deviceId, password: saved.password)
     }
 
-    /// "Forget messages on lock": stops the service, deletes the database key
-    /// (the sealed copy stays) and every plaintext copy outside the database.
-    func lockForPin() throws {
-        // Checked first: never stop the app over a key it can't forget safely.
-        guard try keychain.hasSealedDatabaseKey() else { throw PinLockError.notSealed }
-        closeForLock()
-        try keychain.forgetDatabaseKey()
-        clearPlaintextCopies()
-    }
-
-    /// "Ask" mode locking: the database closes and nothing readable is left
-    /// outside it or in memory, but the key stays, so the right PIN opens it
-    /// again without the relay. (A full extraction of an unlocked phone can
-    /// still use the key; only Forget mode stops that.)
-    func lockForAsk() {
-        closeForLock()
-        clearPlaintextCopies()
-    }
-
     /// Stops the service and closes the database behind the PIN screen.
-    private func closeForLock() {
+    func closeForLock() {
         if case .ready(let service) = phase {
             service.shutDown()
             // enterBackground only waits on a ready service, and this one no
@@ -1483,24 +1476,11 @@ final class AppModel {
         phase = .pinLocked
     }
 
-    /// The right PIN put the key back: open the database as at launch.
-    func unlockedByPin() async {
-        phase = .loading
-        await boot()
-    }
-
-    /// The distress PIN (or a key the relay deleted): erase this device and
-    /// land on the sign-up screen. Nothing is asked of the relay here.
-    func wipeForDistress() {
-        removedFromAccount = false
-        finishSignOut()
-    }
-
     /// Message text kept outside the encrypted database: previews for Siri and
     /// notifications, the Watch, the share sheet and widgets, Spotlight and
     /// Siri suggestions, delivered notifications and temporary media. The
     /// service writes them again once it runs.
-    private func clearPlaintextCopies() {
+    func clearPlaintextCopies() {
         SiriPreviewCache.wipe()
         WatchBridge.shared.clear()
         ShareBridge.clearAll()
@@ -1610,5 +1590,44 @@ final class AppModel {
             keychain: keychain,
             session: session
         )
+    }
+}
+
+// MARK: - AppLock's database
+
+extension AppModel: AppLockDatabase {
+    var isOpen: Bool { isReady }
+
+    var isClosedForLock: Bool {
+        if case .pinLocked = phase { return true }
+        return false
+    }
+
+    /// The right PIN put the key back: open the database as at launch.
+    func reopenAfterUnlock() async {
+        phase = .loading
+        await boot()
+    }
+
+    /// The distress PIN (or a key the relay deleted): erase this device and
+    /// land on the sign-up screen. Nothing is asked of the relay here.
+    func wipe() {
+        removedFromAccount = false
+        finishSignOut()
+    }
+
+    /// The relay client while no service runs (the database is locked): the
+    /// saved account's credentials, signed with the device key, over the tunnel.
+    func lockedRelay() -> (any PinGuardRelay)? {
+        guard let saved = savedAccount() else { return nil }
+        let credentials = savedCredentials(saved)
+        let api = RelayAPIClient(baseURL: saved.serverURL, credentials: credentials, session: session,
+                                 signer: DeviceAuthSigner(keychain: keychain))
+        return RelayPinGuard(api: api, keychain: keychain, credentials: credentials)
+    }
+
+    func openRelay() -> (any PinGuardRelay)? {
+        guard case .ready(let service) = phase else { return nil }
+        return RelayPinGuard(api: service.apiClient, keychain: keychain, credentials: service.credentials)
     }
 }

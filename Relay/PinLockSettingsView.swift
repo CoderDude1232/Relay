@@ -2,18 +2,20 @@
 //  PinLockSettingsView.swift
 //  Relay
 //
-//  Settings → Panic Mode → Relay PIN Lock (PinLockManager).
+//  Settings → Panic Mode → Relay PIN Lock (AppLock).
 //
 
+import AppLock
 import SwiftUI
 
 struct PinLockSettingsView: View {
     @Environment(AppModel.self) private var model
-    @State private var manager = PinLockManager.shared
     @State private var choosing: PinLockMode?
     @State private var settingDistress = false
     @State private var confirmingOff = false
     @State private var error: String?
+
+    private var manager: AppLock { model.appLock }
 
     var body: some View {
         Form {
@@ -74,7 +76,7 @@ struct PinLockSettingsView: View {
         .navigationDestination(item: $choosing) { mode in
             PinChooseView(title: mode == .forget ? "Forget Messages" : "Ask for PIN",
                           message: "Choose a PIN of 4 to 8 digits. You'll enter it every time you come back to Relay.") { pin in
-                try await manager.setUp(mode: mode, pin: pin, model: model)
+                try await manager.setUp(mode: mode, pin: pin)
             }
         }
         .navigationDestination(isPresented: $settingDistress) {
@@ -86,7 +88,7 @@ struct PinLockSettingsView: View {
         .confirmationDialog("Turn off the Relay PIN lock?", isPresented: $confirmingOff, titleVisibility: .visible) {
             Button("Turn Off", role: .destructive) {
                 Task {
-                    do { try await manager.turnOff(model: model) } catch { self.error = FriendlyError.message(for: error) }
+                    do { try await manager.turnOff() } catch { self.error = FriendlyError.message(for: error) }
                 }
             }
         }

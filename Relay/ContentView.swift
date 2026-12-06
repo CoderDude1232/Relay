@@ -3,7 +3,7 @@
 //  Relay
 //
 
-import LocalAuthentication
+import AppLock
 import RelayCore
 import RelayKit
 import SecureStorage
@@ -12,20 +12,16 @@ import UIKit
 
 struct ContentView: View {
     @Environment(AppModel.self) private var model
-    @State private var isObscured = false
-    // Start locked on a cold launch so a launching link or notification can't
-    // land before unlock.
-    @State private var isLocked = UserDefaults.standard.bool(forKey: "relay.screenLockEnabled")
-    @State private var backgroundedAt: Date? = nil
-    @State private var isAuthenticating = false
     @State private var showingPasskeyOffer = false
     @State private var passkeyError: String?
 
-    @AppStorage("relay.screenLockEnabled") private var screenLockEnabled = false
-    @AppStorage("relay.screenLockTimeout") private var screenLockTimeout = 60
     @State private var showingBackupUnlock = false
     /// "Not Now" holds for the rest of this launch.
     @State private var backupUnlockDismissed = false
+
+    /// The Face ID screen lock is up (AppLock starts it locked on a cold
+    /// launch, so a launching link or notification can't land before unlock).
+    private var isLocked: Bool { model.appLock.screenLocked }
 
     /// After sign-up the recovery key, phone number and notification screens
     /// come first; the invite opens once they're out of the way.
@@ -121,27 +117,11 @@ struct ContentView: View {
             }
 
         }
-        // The privacy blur and the lock screen live in their own window above
-        // everything (see PrivacyShield): a sheet or full-screen photo is
-        // presented above any overlay in this hierarchy.
-        .onAppear {
-            updateShield()
-            PinLockShield.shared.update(locked: PinLockManager.shared.isLocked, model: model)
-        }
-        .onChange(of: PinLockManager.shared.isLocked) { _, locked in
-            PinLockShield.shared.update(locked: locked, model: model)
-        }
-        .onChange(of: isObscured) { updateShield() }
-        .onChange(of: isLocked) { updateShield() }
-        .onChange(of: isAuthenticating) { updateShield() }
-        .task {
-            // Cold launch with the app lock on: prompt right away.
-            guard isLocked, !isAuthenticating else { return }
-            isAuthenticating = true
-            let ok = await BiometricGate.authenticate(reason: "Unlock Relay")
-            isAuthenticating = false
-            if ok { isLocked = false }
-        }
+        // The privacy blur and the lock screens live in their own windows
+        // above everything (AppLockShield): a sheet or full-screen photo is
+        // presented above any overlay in this hierarchy. App Lock draws them
+        // and decides when to lock; this only tells it what happened.
+        .onAppear { model.appLock.sceneDidAppear() }
         // A shared proxy link goes through the same check and trust warning.
         .sheet(isPresented: Binding(
             get: { model.pendingProxy != nil }, set: { if !$0 { model.pendingProxy = nil } }
@@ -156,34 +136,10 @@ struct ContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            switch AppSwitcherPrivacy.mode {
-            case .everything:
-                isObscured = true
-                // Synchronously: the app-switcher snapshot is taken right after this.
-                updateShield()
-            case .content:
-                AppSwitcherPrivacy.shared.hide()
-            case .off:
-                break
-            }
-            if screenLockEnabled { backgroundedAt = Date() }
+            model.appLock.willResignActive()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            isObscured = false
-            AppSwitcherPrivacy.shared.show()
-            guard screenLockEnabled, !isLocked else { return }
-            let elapsed = backgroundedAt.map { Date().timeIntervalSince($0) } ?? .infinity
-            if elapsed >= Double(screenLockTimeout) {
-                isLocked = true
-                Task {
-                    try? await Task.sleep(for: .milliseconds(200))
-                    guard isLocked, !isAuthenticating else { return }
-                    isAuthenticating = true
-                    let ok = await BiometricGate.authenticate(reason: "Unlock Relay")
-                    isAuthenticating = false
-                    if ok { isLocked = false }
-                }
-            }
+            model.appLock.didBecomeActive()
         }
     }
 }
@@ -226,115 +182,6 @@ private struct RemovedFromAccountView: View {
             Text("Messages that aren't in your encrypted message history backup can't be recovered afterwards.")
         }
         .interactiveDismissDisabled()
-    }
-}
-
-// MARK: - Lock screen
-
-extension ContentView {
-    private func updateShield() {
-        PrivacyShield.shared.update(
-            obscured: isObscured, locked: isLocked, authenticating: isAuthenticating
-        ) { [self] in
-            guard !isAuthenticating else { return }
-            isAuthenticating = true
-            Task {
-                let ok = await BiometricGate.authenticate(reason: "Unlock Relay")
-                isAuthenticating = false
-                if ok { isLocked = false }
-            }
-        }
-    }
-}
-
-/// A window above the app's own (sheets and full-screen covers included) that
-/// shows the app-switcher blur or the lock screen.
-@MainActor
-final class PrivacyShield {
-    static let shared = PrivacyShield()
-
-    @Observable
-    final class State {
-        var obscured = false
-        var locked = false
-        var authenticating = false
-        var onUnlock: () -> Void = {}
-    }
-
-    private let state = State()
-    private var window: UIWindow?
-    private weak var shieldLogo: UIImageView?
-
-    func update(obscured: Bool, locked: Bool, authenticating: Bool, onUnlock: @escaping () -> Void) {
-        state.obscured = obscured
-        state.locked = locked
-        state.authenticating = authenticating
-        state.onUnlock = onUnlock
-        guard obscured || locked else {
-            window?.isHidden = true
-            return
-        }
-        if locked {
-            // Don't leave a half-typed message showing in the keyboard.
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        }
-        if window == nil {
-            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            guard let scene = scenes.first(where: { $0.activationState == .foregroundActive })
-                ?? scenes.first(where: { $0.activationState == .foregroundInactive })
-                ?? scenes.first
-            else { return }
-            let window = UIWindow(windowScene: scene)
-            window.windowLevel = .alert + 1
-            let host = UIHostingController(rootView: ShieldView(state: state))
-            host.view.backgroundColor = .clear
-            host.view.accessibilityViewIsModal = true
-            window.rootViewController = host
-            self.window = window
-        }
-        // A heavy blur put in place through UIKit, so it's there in the very
-        // next frame: the app-switcher snapshot can be taken before SwiftUI
-        // renders. Strong enough that photos and text aren't readable.
-        if let root = window?.rootViewController?.view, !(root.subviews.first is UIVisualEffectView) {
-            let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
-            blur.frame = root.bounds
-            blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            let dim = UIView(frame: blur.bounds)
-            dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            dim.backgroundColor = UIColor.black.withAlphaComponent(0.35)
-            blur.contentView.addSubview(dim)
-            // The logo is added here too (not only in SwiftUI) so it's in
-            // the snapshot.
-            let logo = UIImageView(image: UIImage(named: "RelayLogo"))
-            logo.contentMode = .scaleAspectFit
-            logo.translatesAutoresizingMaskIntoConstraints = false
-            blur.contentView.addSubview(logo)
-            NSLayoutConstraint.activate([
-                logo.centerXAnchor.constraint(equalTo: blur.contentView.centerXAnchor),
-                logo.centerYAnchor.constraint(equalTo: blur.contentView.centerYAnchor),
-                logo.widthAnchor.constraint(equalToConstant: 170),
-            ])
-            shieldLogo = logo
-            root.insertSubview(blur, at: 0)
-        }
-        // The lock screen draws its own logo, with the unlock button.
-        shieldLogo?.isHidden = locked
-        window?.isHidden = false
-    }
-
-    private struct ShieldView: View {
-        let state: State
-
-        var body: some View {
-            ZStack {
-                if state.locked {
-                    ScreenLockView(isAuthenticating: state.authenticating, onUnlock: state.onUnlock)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .ignoresSafeArea()
-            .environment(\.colorScheme, .dark)
-        }
     }
 }
 
@@ -381,55 +228,6 @@ private struct StorageUnavailableView: View {
                 Text("Messages on this device will be deleted. Messages in your encrypted backup come back when you sign in again.")
             }
         }
-    }
-}
-
-private struct ScreenLockView: View {
-    let isAuthenticating: Bool
-    let onUnlock: () -> Void
-
-    var body: some View {
-        ZStack {
-            // The shield window's blur sits behind this.
-            VStack(spacing: 28) {
-                Image("RelayLogo")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 170)
-                    .accessibilityLabel("Relay")
-
-                Label("Locked", systemImage: "lock.fill")
-                    .font(.headline)
-                    .foregroundStyle(.white.opacity(0.75))
-
-                Button(action: onUnlock) {
-                    HStack(spacing: 8) {
-                        if isAuthenticating {
-                            ProgressView()
-                                .tint(.white)
-                                .scaleEffect(0.85)
-                        } else {
-                            Image(systemName: biometricIcon)
-                        }
-                        Text(isAuthenticating ? "Authenticating…" : "Unlock")
-                    }
-                    .font(.headline)
-                    .frame(width: 200, height: 50)
-                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .foregroundStyle(.white)
-                }
-                .disabled(isAuthenticating)
-            }
-        }
-    }
-
-    private var biometricIcon: String {
-        let context = LAContext()
-        var error: NSError?
-        if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) {
-            return context.biometryType == .faceID ? "faceid" : "touchid"
-        }
-        return "lock.open.fill"
     }
 }
 

@@ -103,7 +103,7 @@ public final class AppLock {
     @ObservationIgnored private let keychain: any AppLockKeychain
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let authenticator: any DeviceOwnerAuthenticator
-    @ObservationIgnored private let panicControlRequestedAt: () -> TimeInterval
+    @ObservationIgnored private let panicControlRequestedAt: @MainActor () -> TimeInterval
     @ObservationIgnored private let now: () -> Date
 
     // MARK: Lifecycle bookkeeping
@@ -134,7 +134,7 @@ public final class AppLock {
         keychain: any AppLockKeychain,
         defaults: UserDefaults = .standard,
         authenticator: any DeviceOwnerAuthenticator,
-        panicControlRequestedAt: @escaping () -> TimeInterval = { 0 },
+        panicControlRequestedAt: @escaping @MainActor () -> TimeInterval = { 0 },
         now: @escaping () -> Date = Date.init,
         screenPromptDelay: Duration = .milliseconds(200),
         distressRelayTimeout: Duration = .seconds(6)
