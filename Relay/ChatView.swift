@@ -2614,7 +2614,7 @@ struct ChatView: View {
         }
         let silent = sendSilently
         sendSilently = false
-        if viewOnce && !attachments.isEmpty { text = "~once~" + text }
+        if viewOnce && !attachments.isEmpty { text = MessagingService.viewOncePrefix + text }
         let preview = draftLinkPreview.flatMap { text.contains($0.url) ? $0 : nil }
         // Sent before the link's preview was ready: give it a moment to finish.
         let unbuiltLink = preview == nil && !isRequest && attachments.isEmpty
@@ -3132,7 +3132,7 @@ private struct MessageRow: View {
     /// one element with reply/forward actions.
     private var isPlainText: Bool {
         message.attachments.isEmpty && !message.isDeleted && message.body.firstURL == nil
-            && !message.body.hasPrefix("__") && !message.body.hasPrefix("~once~")
+            && !message.body.hasPrefix("__") && !message.body.hasPrefix(MessagingService.viewOncePrefix)
             && !message.body.hasPrefix("call:") && message.body != MessagingService.stickerMarker
     }
 
@@ -3433,7 +3433,7 @@ private struct MessageBubble: View {
         service.conversations.first { $0.id == conversationId }?.mediaRequiresBiometric ?? true
     }
 
-    private var isViewOnce: Bool { message.body.hasPrefix("~once~") }
+    private var isViewOnce: Bool { message.body.hasPrefix(MessagingService.viewOncePrefix) }
 
     var body: some View {
         Group {
@@ -3641,8 +3641,8 @@ private struct MessageBubble: View {
                         .accessibilityHint("Shows the original message")
                 }
                 attachmentStack
-                let displayBody = message.body.hasPrefix("~once~")
-                    ? String(message.body.dropFirst("~once~".count)) : message.body
+                let displayBody = message.body.hasPrefix(MessagingService.viewOncePrefix)
+                    ? String(message.body.dropFirst(MessagingService.viewOncePrefix.count)) : message.body
                 if let url = displayBody.firstURL, let relayLink = RelayLink(url),
                    displayBody.trimmingCharacters(in: .whitespacesAndNewlines) == displayBody.firstURLText,
                    message.isOutgoing || !inRequestChat {

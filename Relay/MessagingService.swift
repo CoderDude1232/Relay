@@ -2998,7 +2998,7 @@ final class MessagingService {
                 "SELECT id FROM messages WHERE conversation_id = ? AND expires_at IS NOT NULL", [.text(conv.id)]
             )) ?? []).compactMap { $0.first?.string })
             let kept = ((try? storage.messages.messages(in: conv.id, limit: 100_000)) ?? []).filter {
-                !expiring.contains($0.id) && !$0.body.hasPrefix("~once~") && !$0.isDeleted
+                !expiring.contains($0.id) && !$0.body.hasPrefix(Self.viewOncePrefix) && !$0.isDeleted
             }
             let msgs = kept.map { m in
                 BackupSnapshot.Message(
