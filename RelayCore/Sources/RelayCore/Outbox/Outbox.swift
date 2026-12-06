@@ -74,9 +74,9 @@ public final class Outbox {
 
     // MARK: - Sending
 
-    /// Sends `content` to `recipient`. `.members` and `.ownDevices` never
-    /// throw (the first logs failures; the second queues the copy behind
-    /// earlier ones and returns at once).
+    /// Sends `content` to `recipient`. Only `.peer` and `.group` throw:
+    /// `.members` and `.conversation` log failures, and `.ownDevices` queues
+    /// the copy behind earlier ones and returns at once.
     public func send(
         _ content: Relay_Content_Content, _ kind: OutgoingKind, to recipient: OutboxRecipient, timestamp: Int64
     ) async throws {
@@ -84,15 +84,15 @@ public final class Outbox {
     }
 
     /// A chat message: durable until delivered. `build` composes it (uploads
-    /// included) and runs again on a resend. A send cut off by the network is
-    /// resent by itself; one refused for good isn't.
+    /// included) and says who it goes to; it runs again on a resend. A send
+    /// cut off by the network is resent by itself; one refused for good isn't.
     public func sendMessage(
-        id messageId: String, to recipient: OutboxRecipient, timestamp: Int64,
-        build: () async throws -> Relay_Content_Content
+        id messageId: String, timestamp: Int64,
+        build: () async throws -> (Relay_Content_Content, OutboxRecipient)
     ) async throws {
         queue.begin(messageId)
         do {
-            let content = try await build()
+            let (content, recipient) = try await build()
             try await send(content, .message, to: recipient, timestamp: timestamp, messageId: messageId)
             queue.finish(messageId)
         } catch {
@@ -124,6 +124,13 @@ public final class Outbox {
             }
         case .group(let group):
             try await fanOut(content, to: group, messageId: messageId)
+        case .conversation(let chat):
+            var content = content
+            if let groupId = chat.groupId { content.groupID = groupId }
+            try await send(content, kind, to: .members(chat.members), timestamp: timestamp, messageId: nil)
+            if !policy.ephemeral {
+                queueSyncCopy(content, syncRecipient: chat.syncRecipient, timestamp: timestamp)
+            }
         case .ownDevices(let syncRecipient):
             queueSyncCopy(content, syncRecipient: syncRecipient, timestamp: timestamp)
         }
@@ -298,6 +305,18 @@ public final class Outbox {
         return Set(routes.map(\.member)).subtracting(failed)
     }
 
+    /// Sends our sender key to members who lack it (a new group, a new
+    /// member). Group messages do this by themselves first.
+    public func distributeSenderKey(to group: OutboxGroup) async throws {
+        try await distributeSenderKeyIfNeeded(group)
+    }
+
+    /// Our device list changed (a device was linked): the next sync copy
+    /// fetches it again.
+    public func ownDevicesChanged() {
+        ownDevicesRefreshedAt = nil
+    }
+
     /// Sends our SKDM to members who lack it for the current distribution id,
     /// and again when a member's device list changes (a new device has no
     /// sender key yet). Tracked in kv as "member:deviceIds" per epoch.
@@ -403,6 +422,11 @@ public final class Outbox {
         } catch {
             log.warning("self-sync: send failed: \(Self.describe(error), privacy: .public)")
         }
+    }
+
+    /// Returns once every sync copy queued so far has gone (or failed).
+    public func waitForSyncCopies() async {
+        await syncSendTail?.value
     }
 
     // MARK: - Undo send

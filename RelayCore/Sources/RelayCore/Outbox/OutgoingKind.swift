@@ -99,6 +99,9 @@ public enum OutboxRecipient: Sendable, Equatable {
     /// every member but us. A message id makes it resumable (members already
     /// reached are skipped on retry).
     case group(OutboxGroup)
+    /// A chat: each other participant (best effort, like `.members`), then a
+    /// copy to our other devices unless the kind is live-only (typing).
+    case conversation(OutboxConversation)
     /// Our other devices, as a sync copy of something sent to `syncRecipient`
     /// (a peer account or group id; empty for account-wide state).
     case ownDevices(syncRecipient: String)
@@ -113,6 +116,22 @@ public struct OutboxGroup: Sendable, Equatable {
         self.id = id
         self.members = members
         self.distributionId = distributionId
+    }
+}
+
+/// Who a chat's control messages (reactions, edits, unsends, typing) reach.
+public struct OutboxConversation: Sendable, Equatable {
+    /// Everyone but us.
+    public let members: [String]
+    /// The peer account or group id our other devices file the copy under.
+    public let syncRecipient: String
+    /// Set on the content for a group chat.
+    public let groupId: String?
+
+    public init(members: [String], syncRecipient: String, groupId: String?) {
+        self.members = members
+        self.syncRecipient = syncRecipient
+        self.groupId = groupId
     }
 }
 
