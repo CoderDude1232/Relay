@@ -33,5 +33,12 @@ let package = Package(
                 .product(name: "SwiftProtobuf", package: "swift-protobuf"),
             ]
         ),
+        .testTarget(
+            name: "RelayCoreTests",
+            dependencies: ["RelayCore"],
+            linkerSettings: [
+                .unsafeFlags(["-L\(packageDir)/../third_party/libsignal-ffi/ios-simulator"])
+            ]
+        ),
     ]
 )
