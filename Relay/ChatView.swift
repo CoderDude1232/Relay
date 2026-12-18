@@ -118,9 +118,11 @@ struct ChatView: View {
 
     /// Info pages go in a column beside the chat when there's room for both
     /// (an iPad in landscape); otherwise they're sheets.
-    private var infoAsColumn: Bool { horizontalSizeClass == .regular && chatWidth >= 800 }
-    /// The chat's width before an info column opened (it shrinks once one does).
-    @State private var chatWidth: CGFloat = 0
+    private var infoAsColumn: Bool { horizontalSizeClass == .regular && wideForInfoColumn }
+    /// Measured outside the info column, so attaching or opening it can't change
+    /// the answer; the gap between 760 and 800 stops it flipping back and forth
+    /// at the edge (each flip rebuilds the whole chat).
+    @State private var wideForInfoColumn = false
 
     private var groupInfoPage: some View {
         GroupInfoView(
@@ -995,9 +997,6 @@ struct ChatView: View {
         ), onDismiss: contactCardClosed) {
             contactCardPage
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            if !(showingContactCard || showingGroupInfo) { chatWidth = width }
-        }
         // Only attached in wide windows: on iPhone an inspector becomes a
         // sheet and gets in the way of the chat's push transition.
         .modifier(InfoColumn(enabled: infoAsColumn, isPresented: Binding(
@@ -1013,6 +1012,10 @@ struct ChatView: View {
         )) {
             if isGroup { groupInfoPage } else { contactCardPage }
         })
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            let wide = wideForInfoColumn ? width >= 760 : width >= 800
+            if wide != wideForInfoColumn { wideForInfoColumn = wide }
+        }
         .sheet(isPresented: $showingChatSettings, onDismiss: {
             chatNotepadEnabled = UserDefaults.standard.bool(forKey: "chat.notepad.\(conversationId)")
         }) {
