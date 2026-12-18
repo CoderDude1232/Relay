@@ -45,6 +45,9 @@ var banMigrations = []string{
 	`ALTER TABLE devices ADD COLUMN IF NOT EXISTS device_check_token TEXT`,
 	`ALTER TABLE devices ADD COLUMN IF NOT EXISTS device_check_at BIGINT NOT NULL DEFAULT 0`,
 	`ALTER TABLE devices ADD COLUMN IF NOT EXISTS device_check_marked BOOLEAN NOT NULL DEFAULT FALSE`,
+	// An admin blocked this device without banning its account; it's
+	// marked with Apple on its next request that carries a token.
+	`ALTER TABLE devices ADD COLUMN IF NOT EXISTS device_ban_pending BOOLEAN NOT NULL DEFAULT FALSE`,
 	`CREATE OR REPLACE FUNCTION relay_banned_hash(kind TEXT, value BYTEA) RETURNS BYTEA
     LANGUAGE sql IMMUTABLE AS $$ SELECT sha256(convert_to(kind, 'UTF8') || '\x00'::bytea || value) $$`,
 	`CREATE OR REPLACE FUNCTION relay_refuse_banned_identifiers() RETURNS trigger
@@ -152,11 +155,44 @@ func (s *Store) SetDeviceCheckToken(accountID string, deviceID uint32, token str
 	return err
 }
 
+// BeginDeviceBlock blocks some of an account's devices without touching the
+// account: each is refused from now on and marked with Apple when it can be.
+// Returns those devices; ErrNotFound if none of them exist.
+func (s *Store) BeginDeviceBlock(accountID string, deviceIDs []uint32) ([]BanDevice, error) {
+	ctx := context.Background()
+	ids := make([]int64, len(deviceIDs))
+	for i, d := range deviceIDs {
+		ids[i] = int64(d)
+	}
+	rows, err := s.db.Query(ctx, `UPDATE devices SET device_ban_pending = NOT device_check_marked
+		WHERE account_id = $1 AND device_id = ANY($2)
+		RETURNING device_id, COALESCE(device_check_token, ''), device_check_at, device_check_marked`, accountID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BanDevice
+	for rows.Next() {
+		var d BanDevice
+		if err := rows.Scan(&d.DeviceID, &d.Token, &d.TokenAt, &d.Marked); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return nil, ErrNotFound
+	}
+	return out, nil
+}
+
 // MarkDeviceBanned records that a device's bit0 is set and returns how many
 // of the account's devices still aren't marked.
 func (s *Store) MarkDeviceBanned(accountID string, deviceID uint32) (remaining int, err error) {
 	ctx := context.Background()
-	if _, err := s.db.Exec(ctx, `UPDATE devices SET device_check_marked = TRUE WHERE account_id = $1 AND device_id = $2`,
+	if _, err := s.db.Exec(ctx, `UPDATE devices SET device_check_marked = TRUE, device_ban_pending = FALSE WHERE account_id = $1 AND device_id = $2`,
 		accountID, deviceID); err != nil {
 		return 0, err
 	}

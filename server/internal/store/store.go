@@ -712,6 +712,10 @@ type Device struct {
 	// when it's also being banned (filled by Authenticate and DeviceByID only).
 	Suspended  bool
 	BanPending bool
+	// DeviceBlocked: an admin blocked this device (its DeviceCheck bit is
+	// set); DeviceBlockPending: blocked, but not marked with Apple yet.
+	DeviceBlocked      bool
+	DeviceBlockPending bool
 }
 
 // CreateAccount registers a new account and its primary device (device 1).
@@ -1616,9 +1620,11 @@ func (s *Store) Authenticate(accountID string, deviceID uint32, password string)
 	var mailboxID string
 	var authPublicKey []byte
 	var suspendedAt, banPendingAt int64
-	err := s.db.QueryRow(ctx, `SELECT d.password_hash, d.registration_id, COALESCE(d.mailbox_id, ''), d.auth_public_key, a.suspended_at, a.ban_pending_at
+	var marked, blockPending bool
+	err := s.db.QueryRow(ctx, `SELECT d.password_hash, d.registration_id, COALESCE(d.mailbox_id, ''), d.auth_public_key, a.suspended_at, a.ban_pending_at,
+		d.device_check_marked, d.device_ban_pending
 		FROM devices d JOIN accounts a ON a.id = d.account_id WHERE d.account_id = $1 AND d.device_id = $2`,
-		accountID, deviceID).Scan(&hash, &regID, &mailboxID, &authPublicKey, &suspendedAt, &banPendingAt)
+		accountID, deviceID).Scan(&hash, &regID, &mailboxID, &authPublicKey, &suspendedAt, &banPendingAt, &marked, &blockPending)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrAuthFailed
 	}
@@ -1629,7 +1635,8 @@ func (s *Store) Authenticate(accountID string, deviceID uint32, password string)
 		return nil, ErrAuthFailed
 	}
 	return &Device{AccountID: accountID, DeviceID: deviceID, MailboxID: mailboxID, RegistrationID: regID, AuthPublicKey: authPublicKey,
-		Suspended: suspendedAt != 0, BanPending: banPendingAt != 0}, nil
+		Suspended: suspendedAt != 0, BanPending: banPendingAt != 0,
+		DeviceBlocked: marked || blockPending, DeviceBlockPending: blockPending && !marked}, nil
 }
 
 // DeviceByID returns the device row without checking a password, for
@@ -1640,9 +1647,11 @@ func (s *Store) DeviceByID(accountID string, deviceID uint32) (*Device, error) {
 	var mailboxID string
 	var authPublicKey []byte
 	var suspendedAt, banPendingAt int64
-	err := s.db.QueryRow(ctx, `SELECT d.registration_id, COALESCE(d.mailbox_id, ''), d.auth_public_key, a.suspended_at, a.ban_pending_at
+	var marked, blockPending bool
+	err := s.db.QueryRow(ctx, `SELECT d.registration_id, COALESCE(d.mailbox_id, ''), d.auth_public_key, a.suspended_at, a.ban_pending_at,
+		d.device_check_marked, d.device_ban_pending
 		FROM devices d JOIN accounts a ON a.id = d.account_id WHERE d.account_id = $1 AND d.device_id = $2`,
-		accountID, deviceID).Scan(&regID, &mailboxID, &authPublicKey, &suspendedAt, &banPendingAt)
+		accountID, deviceID).Scan(&regID, &mailboxID, &authPublicKey, &suspendedAt, &banPendingAt, &marked, &blockPending)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrAuthFailed
 	}
@@ -1650,7 +1659,8 @@ func (s *Store) DeviceByID(accountID string, deviceID uint32) (*Device, error) {
 		return nil, err
 	}
 	return &Device{AccountID: accountID, DeviceID: deviceID, MailboxID: mailboxID, RegistrationID: regID, AuthPublicKey: authPublicKey,
-		Suspended: suspendedAt != 0, BanPending: banPendingAt != 0}, nil
+		Suspended: suspendedAt != 0, BanPending: banPendingAt != 0,
+		DeviceBlocked: marked || blockPending, DeviceBlockPending: blockPending && !marked}, nil
 }
 
 // SetAccountSuspended suspends the account (at = unix ms) or lifts the

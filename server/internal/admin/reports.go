@@ -91,6 +91,7 @@ type reportData struct {
 	PageHeader
 	Report  *Report
 	Content *ReportContent
+	Devices []ReportDevice
 	Error   string
 }
 
@@ -124,7 +125,19 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	if rep == nil {
 		return
 	}
-	s.render(w, "report.html", reportData{PageHeader: header(sess, "reports"), Report: rep})
+	d := reportData{PageHeader: header(sess, "reports"), Report: rep}
+	d.Devices = s.reportDevices(ctx, rep)
+	s.render(w, "report.html", d)
+}
+
+// reportDevices lists the reported account's devices, nil if it's gone or
+// they can't be read.
+func (s *Server) reportDevices(ctx context.Context, rep *Report) []ReportDevice {
+	if rep.ReportedDeleted() {
+		return nil
+	}
+	devices, _ := s.store.ReportDevices(ctx, rep.ReportedAccount)
+	return devices
 }
 
 // handleReportContent shows what the reporter wrote and forwarded. The view
@@ -140,7 +153,7 @@ func (s *Server) handleReportContent(w http.ResponseWriter, r *http.Request) {
 	if rep == nil {
 		return
 	}
-	d := reportData{PageHeader: header(sess, "reports"), Report: rep}
+	d := reportData{PageHeader: header(sess, "reports"), Report: rep, Devices: s.reportDevices(ctx, rep)}
 	if s.audit(ctx, sess.email, ActionReportViewed, rep.ID, "against "+accountLabel(rep.ReportedUsername, rep.ReportedAccount)) != nil {
 		d.Error = "The audit log couldn't be written, so the report's content isn't shown."
 		s.render(w, "report.html", d)

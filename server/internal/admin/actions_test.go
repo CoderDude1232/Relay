@@ -172,3 +172,50 @@ func TestBanAction(t *testing.T) {
 		t.Fatalf("delete now = %d", status)
 	}
 }
+
+func TestBlockDevices(t *testing.T) {
+	h, b, key := signedInWithKey(t)
+	h.store.mu.Lock()
+	h.store.devices = map[string][]ReportDevice{reportedID: {
+		{DeviceID: 1, AddedAt: 1, TokenAt: 2},
+		{DeviceID: 2, AddedAt: 1},
+		{DeviceID: 3, AddedAt: 1, Marked: true},
+	}}
+	h.store.mu.Unlock()
+	_, page := b.do(http.MethodGet, "/reports/"+reportID, nil, "")
+	if !strings.Contains(page, `value="1"`) || !strings.Contains(page, `value="2"`) || strings.Contains(page, `value="3"`) {
+		t.Fatal("the device list should offer devices 1 and 2 only")
+	}
+	csrf := b.csrf("/reports/" + reportID)
+	base := "/reports/" + reportID + "/action/"
+	begin := func(devices []uint32) (int, map[string]any) {
+		return b.postJSON(base+"begin", map[string]any{"action": "block_devices", "reason": "ban evasion", "csrf": csrf, "devices": devices})
+	}
+	if status, _ := begin(nil); status != http.StatusBadRequest {
+		t.Fatalf("no devices = %d", status)
+	}
+	if status, _ := begin([]uint32{3}); status != http.StatusConflict {
+		t.Fatalf("already blocked = %d", status)
+	}
+	if status, _ := begin([]uint32{9}); status != http.StatusConflict {
+		t.Fatalf("another account's device = %d", status)
+	}
+	status, options := begin([]uint32{2, 2})
+	if status != http.StatusOK {
+		t.Fatalf("begin = %d %v", status, options)
+	}
+	if status, body := b.postJSON(base+"finish", key.get(options)); status != http.StatusOK {
+		t.Fatalf("finish = %d %v", status, body)
+	}
+	if len(h.accounts.calls) != 1 || h.accounts.calls[0] != "block_devices "+reportedID+" [2]" {
+		t.Fatalf("relayd calls = %v", h.accounts.calls)
+	}
+	actions := h.store.actions()
+	if actions[len(actions)-2] != ActionDevicesBlocked {
+		t.Fatalf("audit = %v", actions[len(actions)-2:])
+	}
+	_, page = b.do(http.MethodGet, "/reports/"+reportID, nil, "")
+	if strings.Contains(page, `value="2"`) || !strings.Contains(page, "Active.") {
+		t.Fatal("device 2 should be blocked and the account still active")
+	}
+}

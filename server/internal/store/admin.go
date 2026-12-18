@@ -86,6 +86,12 @@ END $$`,
       FROM reports r
       LEFT JOIN accounts a ON a.id = r.reported_account
       LEFT JOIN accounts b ON b.id = r.reporter_account`,
+	// The devices of reported accounts, for blocking one (no tokens).
+	`CREATE OR REPLACE VIEW admin_report_devices AS
+    SELECT d.account_id, d.device_id, d.created_at, d.device_check_at,
+           d.device_check_marked AS marked, d.device_ban_pending AS block_pending
+      FROM devices d
+     WHERE d.account_id IN (SELECT reported_account FROM reports)`,
 	// Banned iPhones asking for review (stage 3b): no token or secret.
 	`CREATE OR REPLACE VIEW admin_appeals AS
     SELECT id, status, created_at, decided_at, message, ban_month FROM device_appeals`,

@@ -49,6 +49,7 @@ type pendingAction struct {
 	action  string
 	reason  string
 	csrf    string
+	devices []uint32 // block_devices only
 }
 
 type sessionStore struct {

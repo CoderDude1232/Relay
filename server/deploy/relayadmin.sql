@@ -40,3 +40,7 @@ GRANT SELECT (id, status), UPDATE (status) ON reports TO relayadmin;
 -- Approving and declining go through relayd's admin socket.
 GRANT SELECT ON admin_appeals TO relayadmin;
 
+
+-- Blocking a reported account's devices: their ids, dates and state (no
+-- tokens). The block itself goes through relayd's admin socket.
+GRANT SELECT ON admin_report_devices TO relayadmin;

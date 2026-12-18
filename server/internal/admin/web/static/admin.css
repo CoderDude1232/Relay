@@ -109,3 +109,8 @@ form.row { display: flex; gap: .75rem; flex-wrap: wrap; }
 }
 #account-actions .row, form.account-actions .row { display: flex; gap: .6rem; margin-top: .7rem; }
 button.danger { background: transparent; color: var(--bad); border: 1px solid currentColor; padding: .4rem .8rem; }
+
+table.devices { width: 100%; border-collapse: collapse; margin-bottom: 1rem; }
+table.devices th, table.devices td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--line); }
+table.devices th { font-weight: 600; font-size: 0.85em; }
+

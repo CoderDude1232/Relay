@@ -147,6 +147,16 @@ on all of those. Without a header the request is let through (unless
 `-require-device-check`); if Apple doesn't answer, it's let through and
 logged.
 
+**Blocking devices** without touching the account: `POST
+/accounts/{id}/block-devices {"devices": [1, 2]}` on the admin socket →
+`200 {marked, pending}` (`404` if none of them exist). Each device is
+refused at once (`403 {"error":"device not allowed"}` on every
+authenticated request, with or without a token; its socket is closed) and
+DeviceCheck bit0 is set with its newest token, or on its next request that
+carries one (`pending`). The account isn't suspended, deleted or banned;
+it can still sign in on another device. After any `device not allowed` the
+app sends a token on its next request.
+
 **Appeals** (a blocked iPhone sold on, or a ban made in error). All three
 are unauthenticated:
 

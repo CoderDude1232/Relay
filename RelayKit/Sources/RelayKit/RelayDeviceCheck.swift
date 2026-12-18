@@ -69,7 +69,9 @@ public actor RelayDeviceCheck {
     /// Called with each refused request's error string.
     nonisolated static func noteRefusal(status: Int, message: String) {
         guard status == 403, message == accountSuspended || message == deviceNotAllowed else { return }
-        if message == accountSuspended { Task { await shared.sendNextTime() } }
+        // The next request carries a token, so a pending ban or block can
+        // mark this device with Apple.
+        Task { await shared.sendNextTime() }
         NotificationCenter.default.post(name: restricted, object: nil, userInfo: ["reason": message])
     }
 }

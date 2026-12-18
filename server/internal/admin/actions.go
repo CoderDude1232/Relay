@@ -27,6 +27,8 @@ var actionAudit = map[string]string{
 	"unsuspend": ActionAccountUnsuspended,
 	"delete":    ActionAccountDeleted,
 	"ban":       ActionAccountBanned,
+	// Block some of the account's devices and leave the account alone.
+	"block_devices": ActionDevicesBlocked,
 }
 
 // actionAllowed is whether action makes sense for the report's account now.
@@ -41,16 +43,17 @@ func actionAllowed(rep *Report, action string) bool {
 		return rep.ReportedSuspendedAt != 0
 	case "delete":
 		return true
-	case "ban":
+	case "ban", "block_devices":
 		return rep.ReportedBanPendingAt == 0
 	}
 	return false
 }
 
 type actionBeginRequest struct {
-	Action string `json:"action"`
-	Reason string `json:"reason"`
-	CSRF   string `json:"csrf"`
+	Action  string   `json:"action"`
+	Reason  string   `json:"reason"`
+	CSRF    string   `json:"csrf"`
+	Devices []uint32 `json:"devices,omitempty"`
 }
 
 // beginRequest reads a begin request: a session, its CSRF token and a
@@ -125,7 +128,13 @@ func (s *Server) handleActionBegin(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusConflict, "That doesn't apply to this account any more. Reload the page.")
 		return
 	}
-	s.startTap(w, ctx, sess, &pendingAction{report: rep.ID, account: rep.ReportedAccount, action: req.Action, reason: reason})
+	var devices []uint32
+	if req.Action == "block_devices" {
+		if devices, ok = s.blockableDevices(w, ctx, rep.ReportedAccount, req.Devices); !ok {
+			return
+		}
+	}
+	s.startTap(w, ctx, sess, &pendingAction{report: rep.ID, account: rep.ReportedAccount, action: req.Action, reason: reason, devices: devices})
 }
 
 // checkTap checks the passkey answer against the pending action for the
@@ -212,12 +221,23 @@ func (s *Server) handleActionFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	label := accountLabel(rep.ReportedUsername, rep.ReportedAccount)
+	if a.action == "block_devices" {
+		if _, ok := s.blockableDevices(w, ctx, a.account, a.devices); !ok {
+			return
+		}
+		label += ", devices " + deviceList(a.devices)
+	}
 	if s.audit(ctx, email, actionAudit[a.action], a.account,
 		fmt.Sprintf("%s, report %s, passkey %s: %s", label, rep.ID, p.Name, a.reason)) != nil {
 		jsonError(w, http.StatusInternalServerError, "The audit log couldn't be written, so nothing was done.")
 		return
 	}
-	note, err := s.accounts.AccountAction(ctx, a.account, a.action)
+	var note string
+	if a.action == "block_devices" {
+		note, err = s.accounts.BlockDevices(ctx, a.account, a.devices)
+	} else {
+		note, err = s.accounts.AccountAction(ctx, a.account, a.action)
+	}
 	if err != nil {
 		detail := a.action + ": " + err.Error()
 		msg := "relayd didn't carry it out. The audit log records the attempt."
@@ -268,4 +288,43 @@ func (s *Server) adminUserFor(ctx context.Context, email string) (*adminUser, er
 		u.creds = append(u.creds, k.Credential)
 	}
 	return u, nil
+}
+
+// blockableDevices checks the chosen devices belong to the account and
+// aren't blocked yet. Answers itself when not.
+func (s *Server) blockableDevices(w http.ResponseWriter, ctx context.Context, accountID string, chosen []uint32) ([]uint32, bool) {
+	if len(chosen) == 0 {
+		jsonError(w, http.StatusBadRequest, "Choose at least one device.")
+		return nil, false
+	}
+	devices, err := s.store.ReportDevices(ctx, accountID)
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, "Couldn't read the account's devices.")
+		return nil, false
+	}
+	open := map[uint32]bool{}
+	for _, d := range devices {
+		open[d.DeviceID] = !d.Blocked()
+	}
+	seen := map[uint32]bool{}
+	var out []uint32
+	for _, id := range chosen {
+		if !open[id] {
+			jsonError(w, http.StatusConflict, "That device is gone or already blocked. Reload the page.")
+			return nil, false
+		}
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out, true
+}
+
+func deviceList(ids []uint32) string {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = fmt.Sprint(id)
+	}
+	return strings.Join(parts, ", ")
 }

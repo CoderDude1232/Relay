@@ -26,11 +26,16 @@
           reason.focus();
           return;
         }
+        const devices = Array.from(form.querySelectorAll("input[name=device]:checked"), (c) => Number(c.value));
+        if (button.dataset.needsDevices !== undefined && devices.length === 0) {
+          show("Choose at least one device.", true);
+          return;
+        }
         if (button.dataset.confirm && !window.confirm(button.dataset.confirm)) return;
         buttons.forEach((b) => (b.disabled = true));
         show("Confirm with your passkey…");
         try {
-          const options = await post(base + "begin", { action, reason: reason.value, csrf: form.dataset.csrf });
+          const options = await post(base + "begin", { action, reason: reason.value, csrf: form.dataset.csrf, devices });
           await post(base + "finish", await assert(options));
           window.location.reload();
         } catch (err) {

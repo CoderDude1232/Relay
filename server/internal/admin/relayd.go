@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,8 @@ type StatusSource interface {
 // errNotFound when relayd has no such account.
 type AccountActions interface {
 	AccountAction(ctx context.Context, accountID, action string) (note string, err error)
+	// BlockDevices blocks some of an account's devices, leaving the account.
+	BlockDevices(ctx context.Context, accountID string, devices []uint32) (note string, err error)
 	// AppealAction approves or declines a banned iPhone's appeal.
 	AppealAction(ctx context.Context, appealID, action string) (note string, err error)
 }
@@ -61,6 +64,42 @@ func (s *SocketStatus) Status(ctx context.Context) (*api.AdminStatus, error) {
 		return nil, err
 	}
 	return &st, nil
+}
+
+// BlockDevices asks relayd to block some of an account's devices.
+func (s *SocketStatus) BlockDevices(ctx context.Context, accountID string, devices []uint32) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	payload, _ := json.Marshal(map[string]any{"devices": devices})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://relayd/accounts/"+url.PathEscape(accountID)+"/block-devices", bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := *s.client
+	client.Timeout = 0
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<12))
+	switch resp.StatusCode {
+	case http.StatusOK:
+		var res api.DeviceBlockResult
+		if err := json.Unmarshal(body, &res); err != nil {
+			return "", fmt.Errorf("relayd block-devices: %w", err)
+		}
+		note := fmt.Sprintf("%d marked with Apple", res.Marked)
+		if res.Pending > 0 {
+			note += fmt.Sprintf(", %d refused now and marked when it next connects", res.Pending)
+		}
+		return note, nil
+	case http.StatusNotFound:
+		return "", errNotFound
+	default:
+		return "", fmt.Errorf("relayd block-devices: %s", resp.Status)
+	}
 }
 
 // AppealAction asks relayd to approve or decline an appeal.

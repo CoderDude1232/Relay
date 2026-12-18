@@ -200,6 +200,10 @@ identifiers do.
     `-require-device-check` is turned on, once every build in use sends one.
   - If Apple's service doesn't answer, relayd lets the request through and
     logs it (an outage there shouldn't stop every sign-up).
+  - **Block devices (built 2026-12-18):** a report page lists the
+    reported account's devices (number, added, last Apple token, state);
+    ticked ones are blocked and marked with Apple, behind a reason and a
+    passkey tap, and the account is left alone.
   - **Unban (built 2026-12-18):** the app's "can't use Relay" screen has
     a "Request a Review" button that sends a fresh token and a message; the
     phone keeps a secret in its Keychain to check back. The panel's

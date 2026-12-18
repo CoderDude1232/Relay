@@ -36,12 +36,28 @@ type Store interface {
 	// ReportContent is what the reporter wrote and chose to forward.
 	ReportContent(ctx context.Context, id string) (*ReportContent, error)
 	SetReportStatus(ctx context.Context, id, status string) error
+	// ReportDevices lists a reported account's devices.
+	ReportDevices(ctx context.Context, accountID string) ([]ReportDevice, error)
 
 	// Appeals lists banned iPhones' review requests newest first; status ""
 	// means all of them.
 	Appeals(ctx context.Context, status string, limit int) ([]Appeal, error)
 	Appeal(ctx context.Context, id string) (*Appeal, error)
 }
+
+// ReportDevice is one device of a reported account (no tokens).
+type ReportDevice struct {
+	DeviceID uint32
+	AddedAt  int64
+	// TokenAt is when it last sent a DeviceCheck token, 0 if never: a
+	// device without one can't be marked with Apple until it sends one.
+	TokenAt      int64
+	Marked       bool
+	BlockPending bool
+}
+
+// Blocked is whether the device is refused already.
+func (d ReportDevice) Blocked() bool { return d.Marked || d.BlockPending }
 
 // Appeal statuses (relayd's store.Appeal*).
 const (
@@ -415,4 +431,22 @@ func (d *DB) Appeals(ctx context.Context, status string, limit int) ([]Appeal, e
 
 func (d *DB) Appeal(ctx context.Context, id string) (*Appeal, error) {
 	return scanAppeal(d.pool.QueryRow(ctx, `SELECT `+appealColumns+` FROM admin_appeals WHERE id = $1`, id))
+}
+
+func (d *DB) ReportDevices(ctx context.Context, accountID string) ([]ReportDevice, error) {
+	rows, err := d.pool.Query(ctx, `SELECT device_id, created_at, device_check_at, marked, block_pending
+		FROM admin_report_devices WHERE account_id = $1 ORDER BY device_id`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ReportDevice
+	for rows.Next() {
+		var r ReportDevice
+		if err := rows.Scan(&r.DeviceID, &r.AddedAt, &r.TokenAt, &r.Marked, &r.BlockPending); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

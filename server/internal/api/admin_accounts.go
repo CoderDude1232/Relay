@@ -55,6 +55,7 @@ func (s *Server) mountAdminAccountRoutes(mux *http.ServeMux) {
 	}))
 	mux.HandleFunc("POST /accounts/{id}/delete", s.adminAccount(s.deleteAccountData))
 	mux.HandleFunc("POST /accounts/{id}/ban", s.handleAdminBan)
+	mux.HandleFunc("POST /accounts/{id}/block-devices", s.handleAdminBlockDevices)
 	mux.HandleFunc("POST /appeals/{id}/approve", s.handleAdminAppeal(true))
 	mux.HandleFunc("POST /appeals/{id}/decline", s.handleAdminAppeal(false))
 }

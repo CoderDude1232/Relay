@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ type memStore struct {
 	failAudit bool
 	reports   []Report
 	appeals   []Appeal
+	devices   map[string][]ReportDevice
 	content   map[string]ReportContent
 	// contentReads counts ReportContent calls.
 	contentReads int
@@ -291,4 +293,28 @@ func (f *fakeAccounts) AppealAction(_ context.Context, id, action string) (strin
 		}
 	}
 	return "approved; the phone is unblocked", nil
+}
+
+func (m *memStore) ReportDevices(_ context.Context, accountID string) ([]ReportDevice, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]ReportDevice(nil), m.devices[accountID]...), nil
+}
+
+func (f *fakeAccounts) BlockDevices(_ context.Context, accountID string, devices []uint32) (string, error) {
+	if f.fail {
+		return "", errors.New("relayd down")
+	}
+	f.calls = append(f.calls, fmt.Sprintf("block_devices %s %v", accountID, devices))
+	m := f.store
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, d := range m.devices[accountID] {
+		for _, id := range devices {
+			if d.DeviceID == id {
+				m.devices[accountID][i].Marked = true
+			}
+		}
+	}
+	return fmt.Sprintf("%d marked with Apple", len(devices)), nil
 }

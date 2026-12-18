@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -157,4 +158,58 @@ func TestDeviceGateFailsOpenAndRequire(t *testing.T) {
 	env.doJSON("POST", "/v1/accounts", "", "", map[string]string{"username": uniqueUsername("req"), "password": "password-req"}, http.StatusForbidden, nil)
 	env.withDevice("phone-f")
 	env.registerAs(uniqueUsername("req"), "password-req")
+}
+
+func (env *testEnv) adminBlockDevices(accountID string, devices ...uint32) (int, DeviceBlockResult) {
+	env.t.Helper()
+	body, _ := json.Marshal(map[string]any{"devices": devices})
+	rec := httptest.NewRecorder()
+	env.api.AdminHandler(time.Now()).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/accounts/"+accountID+"/block-devices", bytes.NewReader(body)))
+	var res DeviceBlockResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &res)
+	return rec.Code, res
+}
+
+// Blocking a device leaves its account alone: the phone is refused and
+// marked with Apple, and the account isn't suspended or deleted.
+func TestBlockDevices(t *testing.T) {
+	env := newTestEnv(t)
+	dc := &fakeDeviceCheck{bits: map[string]bool{}}
+	env.api.SetDeviceCheck(dc, false)
+
+	env.withDevice("phone-e")
+	dave := env.registerAs(uniqueUsername("blk"), "password-dave")
+	env.doJSON("GET", "/v1/keys/count", dave.authUser(), dave.password, nil, http.StatusOK, nil)
+	if code, res := env.adminBlockDevices(dave.accountID, 1); code != http.StatusOK || res.Marked != 1 || res.Pending != 0 {
+		t.Fatalf("block = %d %+v", code, res)
+	}
+	if !dc.banned("phone-e") {
+		t.Fatal("the phone wasn't marked")
+	}
+	env.doJSON("GET", "/v1/keys/count", dave.authUser(), dave.password, nil, http.StatusForbidden, nil)
+	env.header = nil // refused without a token too
+	env.doJSON("GET", "/v1/keys/count", dave.authUser(), dave.password, nil, http.StatusForbidden, nil)
+	dev, err := env.api.store.DeviceByID(dave.accountID, 1)
+	if err != nil || dev.Suspended || dev.BanPending {
+		t.Fatalf("account touched: %+v, %v", dev, err)
+	}
+	if code, _ := env.adminBlockDevices(dave.accountID, 9); code != http.StatusNotFound {
+		t.Fatalf("unknown device = %d", code)
+	}
+
+	// No token yet: refused now, marked when it sends one.
+	erin := env.registerAs(uniqueUsername("blk"), "password-erin")
+	if code, res := env.adminBlockDevices(erin.accountID, 1); code != http.StatusOK || res.Pending != 1 {
+		t.Fatalf("block = %d %+v", code, res)
+	}
+	env.doJSON("GET", "/v1/keys/count", erin.authUser(), erin.password, nil, http.StatusForbidden, nil)
+	env.withDevice("phone-f")
+	env.doJSON("GET", "/v1/keys/count", erin.authUser(), erin.password, nil, http.StatusForbidden, nil)
+	if !dc.banned("phone-f") {
+		t.Fatal("the pending device wasn't marked when it came back")
+	}
+
+	// Another phone can still sign up.
+	env.withDevice("phone-g")
+	env.registerAs(uniqueUsername("blk"), "password-frank")
 }

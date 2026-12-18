@@ -38,6 +38,7 @@ const (
 	ActionAccountBanned      = "account_banned"
 	ActionAccountBanResult   = "account_ban_result"
 	ActionAccountFailed      = "account_action_failed"
+	ActionDevicesBlocked     = "devices_blocked"
 	ActionAppealApproved     = "appeal_approved"
 	ActionAppealDeclined     = "appeal_declined"
 	ActionAppealResult       = "appeal_result"

@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -93,6 +94,10 @@ func (s *Server) deviceGate(next http.HandlerFunc) http.HandlerFunc {
 func (s *Server) checkDeviceToken(w http.ResponseWriter, r *http.Request, dev *store.Device) bool {
 	token := deviceToken(r)
 	if s.deviceCheck == nil || token == "" {
+		if dev.DeviceBlocked {
+			httpError(w, http.StatusForbidden, errDeviceNotAllowed)
+			return true
+		}
 		return false
 	}
 	if err := s.store.SetDeviceCheckToken(dev.AccountID, dev.DeviceID, token); err != nil {
@@ -115,6 +120,17 @@ func (s *Server) checkDeviceToken(w http.ResponseWriter, r *http.Request, dev *s
 					slog.Error("ban: deleting the account failed", "err", privlog.Error(err))
 				}
 			}()
+		}
+		httpError(w, http.StatusForbidden, errDeviceNotAllowed)
+		return true
+	}
+	if dev.DeviceBlocked {
+		if dev.DeviceBlockPending {
+			if err := s.deviceCheck.SetBanned(ctx, token, true); err != nil {
+				slog.Warn("devicecheck: couldn't mark a blocked device", "err", privlog.Error(err))
+			} else if _, err := s.store.MarkDeviceBanned(dev.AccountID, dev.DeviceID); err != nil {
+				slog.Warn("devicecheck: couldn't record a blocked device", "err", privlog.Error(err))
+			}
 		}
 		httpError(w, http.StatusForbidden, errDeviceNotAllowed)
 		return true
@@ -170,6 +186,62 @@ func (s *Server) banAccount(ctx context.Context, accountID string) (BanResult, e
 		return BanResult{}, err
 	}
 	return BanResult{Deleted: true}, nil
+}
+
+// DeviceBlockResult is the admin socket's answer to blocking devices.
+type DeviceBlockResult struct {
+	Marked int `json:"marked"`
+	// Pending: refused already, marked with Apple on their next request
+	// that carries a token.
+	Pending int `json:"pending"`
+}
+
+// handleAdminBlockDevices blocks some of an account's devices and leaves the
+// account alone: POST /accounts/{id}/block-devices {"devices": [1, 2]}.
+func (s *Server) handleAdminBlockDevices(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !adminAccountIDPattern.MatchString(id) {
+		httpError(w, http.StatusBadRequest, "bad account id")
+		return
+	}
+	var req struct {
+		Devices []uint32 `json:"devices"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req); err != nil || len(req.Devices) == 0 || len(req.Devices) > 64 {
+		httpError(w, http.StatusBadRequest, "devices required")
+		return
+	}
+	devices, err := s.store.BeginDeviceBlock(id, req.Devices)
+	if errors.Is(err, store.ErrNotFound) {
+		httpError(w, http.StatusNotFound, "no such devices")
+		return
+	} else if err != nil {
+		slog.Error("admin socket: blocking devices failed", "err", privlog.Error(err))
+		httpError(w, http.StatusInternalServerError, "failed")
+		return
+	}
+	var res DeviceBlockResult
+	for _, d := range devices {
+		s.hub.DisconnectDevice(id, d.DeviceID, errDeviceNotAllowed)
+		if d.Marked {
+			res.Marked++
+			continue
+		}
+		if s.deviceCheck != nil && d.Token != "" {
+			ctx, cancel := context.WithTimeout(r.Context(), deviceCheckTimeout)
+			err := s.deviceCheck.SetBanned(ctx, d.Token, true)
+			cancel()
+			if err == nil {
+				if _, err := s.store.MarkDeviceBanned(id, d.DeviceID); err == nil {
+					res.Marked++
+					continue
+				}
+			}
+		}
+		res.Pending++
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(res)
 }
 
 func (s *Server) handleAdminBan(w http.ResponseWriter, r *http.Request) {

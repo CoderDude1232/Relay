@@ -81,6 +81,36 @@
     </form>
     {{end}}
   </section>
+
+  {{if and (not .ReportedDeleted) (not .ReportedBanPendingAt) $.Devices}}
+  <section class="wide">
+    <h2>Block devices</h2>
+    <p class="muted small">Blocks the chosen iPhones and iPads with Apple, so Relay refuses them for every account, even after reinstalling, and leaves the account alone: it can still be used on another device. A blocked device can ask for a review (Appeals).</p>
+    <form class="account-actions" data-base="/reports/{{.ID}}/action/" data-csrf="{{$.CSRF}}">
+      <table class="devices">
+        <thead><tr><th></th><th>Device</th><th>Added</th><th>Apple token</th><th>State</th></tr></thead>
+        <tbody>
+        {{range $.Devices}}
+          <tr>
+            <td>{{if not .Blocked}}<input type="checkbox" name="device" value="{{.DeviceID}}" id="device-{{.DeviceID}}">{{end}}</td>
+            <td><label for="device-{{.DeviceID}}">{{if eq .DeviceID 1}}1 (primary){{else}}{{.DeviceID}}{{end}}</label></td>
+            <td>{{time .AddedAt}}</td>
+            <td>{{if .TokenAt}}{{time .TokenAt}}{{else}}<span class="muted">none yet</span>{{end}}</td>
+            <td>{{if .Marked}}<span class="warn">blocked</span>{{else if .BlockPending}}<span class="warn">blocked, not yet marked</span>{{else}}active{{end}}</td>
+          </tr>
+        {{end}}
+        </tbody>
+      </table>
+      <label for="device-reason">Reason</label>
+      <textarea id="device-reason" name="reason" rows="2" maxlength="500" required placeholder="e.g. ban evasion from this phone"></textarea>
+      <div class="row">
+        <button type="button" data-action="block_devices" data-needs-devices class="danger"
+          data-confirm="Block the chosen devices? Relay refuses them for every account from now on, even after reinstalling, until a review unblocks them.">Block selected devices</button>
+      </div>
+      <p class="message" role="status"></p>
+    </form>
+  </section>
+  {{end}}
   {{end}}
 </main>
 </body>
