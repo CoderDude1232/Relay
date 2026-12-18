@@ -23,6 +23,9 @@ import Testing
         #expect(await check.token(forPath: "/v1/accounts", authenticated: false) != nil)
         #expect(await check.token(forPath: "/v1/email/verify", authenticated: false) != nil)
         #expect(await check.token(forPath: "/v1/messages/sealed", authenticated: false) == nil)
+        #expect(await check.token(forPath: "/v1/device-check/appeals", authenticated: false) != nil)
+        #expect(await check.token(forPath: "/v1/device-check/appeals/x/redeem", authenticated: false) != nil)
+        #expect(await check.token(forPath: "/v1/device-check/appeals/x/status", authenticated: false) == nil)
         #expect(await counter.calls == 1) // reused within a sign-in
 
         // Authenticated: once, then not again until asked.

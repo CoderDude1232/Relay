@@ -51,7 +51,9 @@ public actor RelayDeviceCheck {
             lastAuthenticated = Date()
             return token
         }
-        return Self.signInPaths.contains(path) ? await freshToken() : nil
+        let appeal = path == "/v1/device-check/appeals"
+            || (path.hasPrefix("/v1/device-check/appeals/") && path.hasSuffix("/redeem"))
+        return Self.signInPaths.contains(path) || appeal ? await freshToken() : nil
     }
 
     /// A token reused for a few minutes, so one sign-in's several requests

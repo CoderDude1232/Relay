@@ -477,6 +477,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/passkeys/register", s.auth(s.stepUp(s.handlePasskeyRegister)))
 	mux.HandleFunc("GET /v1/passkeys", s.auth(s.handleListPasskeys))
 	mux.HandleFunc("DELETE /v1/passkeys/{id}", s.auth(s.stepUp(s.handleDeletePasskey)))
+	mux.HandleFunc("POST /v1/device-check/appeals", s.handleCreateAppeal)                          // unauthenticated: a banned device's own token
+	mux.HandleFunc("POST /v1/device-check/appeals/{id}/status", s.handleAppealStatus)              // unauthenticated: the secret is the capability
+	mux.HandleFunc("POST /v1/device-check/appeals/{id}/redeem", s.handleRedeemAppeal)              // unauthenticated: the secret is the capability
 	mux.HandleFunc("POST /v1/passkeys/login/options", s.handlePasskeyLoginOptions)                 // unauthenticated, per-IP limited
 	mux.HandleFunc("POST /v1/passkeys/login", s.deviceGate(s.handlePasskeyLogin))                  // unauthenticated, per-IP limited
 	mux.HandleFunc("POST /v1/passkeys/signup/options", s.deviceGate(s.handlePasskeySignupOptions)) // unauthenticated, per-IP limited

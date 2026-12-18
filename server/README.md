@@ -147,6 +147,27 @@ on all of those. Without a header the request is let through (unless
 `-require-device-check`); if Apple doesn't answer, it's let through and
 logged.
 
+**Appeals** (a blocked iPhone sold on, or a ban made in error). All three
+are unauthenticated:
+
+- `POST /v1/device-check/appeals {message}` with `Relay-Device-Check` →
+  `201 {id, secret}`. Only a device whose bit0 is set may ask (`409`
+  otherwise); message ≤ 1000 characters; 3 a day per IP. relayd keeps the
+  token, the message, the month Apple says the bits last changed, and
+  SHA-256 of the secret (which the app keeps in its Keychain).
+- `POST /v1/device-check/appeals/{id}/status {secret}` → `200 {status}`:
+  `open`, `approved`, `declined` or `redeemed`. An unknown id and a wrong
+  secret both get `404`.
+- `POST /v1/device-check/appeals/{id}/redeem {secret}` with
+  `Relay-Device-Check` → `204` once bit0 is cleared; `409 {error, status}`
+  unless approved.
+
+An admin decides on the admin socket (`POST /appeals/{id}/approve` →
+`200 {cleared}`, `POST /appeals/{id}/decline`; `409` once decided).
+Approving clears bit0 with the stored token straight away if Apple still
+takes it (`cleared`); otherwise the phone's next redeem does. The stored
+token is dropped once decided; appeals are deleted after 180 days.
+
 Authenticated endpoints use **Relay-Sig v2** per-request signatures:
 
 ```

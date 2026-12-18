@@ -12,6 +12,7 @@
     <h1>Relay admin</h1>
     <a href="/"{{if eq .Page "health"}} aria-current="page"{{end}}>Health</a>
     <a href="/reports"{{if eq .Page "reports"}} aria-current="page"{{end}}>Reports</a>
+    <a href="/appeals"{{if eq .Page "appeals"}} aria-current="page"{{end}}>Appeals</a>
   </nav>
   <form method="post" action="/logout">
     <span class="muted">{{.Email}} · {{.Passkey}}</span>

@@ -53,38 +53,66 @@ type actionBeginRequest struct {
 	CSRF   string `json:"csrf"`
 }
 
-// handleActionBegin checks the request and returns passkey options for a
-// tap that authorizes exactly this action.
-func (s *Server) handleActionBegin(w http.ResponseWriter, r *http.Request) {
+// beginRequest reads a begin request: a session, its CSRF token and a
+// reason. nil = answered.
+func (s *Server) beginRequest(w http.ResponseWriter, r *http.Request) (*session, *actionBeginRequest, string) {
 	if !isJSON(r) {
 		jsonError(w, http.StatusUnsupportedMediaType, "expected JSON")
-		return
+		return nil, nil, ""
 	}
 	sess := s.currentSession(r, true)
 	if sess == nil {
 		jsonError(w, http.StatusUnauthorized, "Your session ended. Sign in again.")
-		return
+		return nil, nil, ""
 	}
 	var req actionBeginRequest
 	if json.NewDecoder(r.Body).Decode(&req) != nil || !csrfMatches(sess.csrf, req.CSRF) {
 		jsonError(w, http.StatusForbidden, "Forbidden")
-		return
+		return nil, nil, ""
 	}
 	if s.accounts == nil {
-		jsonError(w, http.StatusServiceUnavailable, "Account actions are turned off.")
-		return
+		jsonError(w, http.StatusServiceUnavailable, "Actions are turned off.")
+		return nil, nil, ""
 	}
 	if locked, _ := s.sessions.locked(sess.email); locked {
 		jsonError(w, http.StatusTooManyRequests, "Passkey checks are locked for a while after too many failures.")
-		return
+		return nil, nil, ""
 	}
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
 		jsonError(w, http.StatusBadRequest, "Write a reason first. It goes in the audit log.")
-		return
+		return nil, nil, ""
 	}
 	if utf8.RuneCountInString(reason) > maxActionReason {
 		jsonError(w, http.StatusBadRequest, fmt.Sprintf("Keep the reason under %d characters.", maxActionReason))
+		return nil, nil, ""
+	}
+	return sess, &req, reason
+}
+
+// startTap answers with passkey options for a tap bound to pa.
+func (s *Server) startTap(w http.ResponseWriter, ctx context.Context, sess *session, pa *pendingAction) {
+	user, err := s.adminUserFor(ctx, sess.email)
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, "Couldn't start the passkey check.")
+		return
+	}
+	assertion, sd, err := s.wa.BeginLogin(user, webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, "Couldn't start the passkey check.")
+		return
+	}
+	pa.csrf = sess.csrf
+	id := s.sessions.putCeremony(&ceremony{data: *sd, email: sess.email, action: pa})
+	s.setCookie(w, "relayadmin-action", id, ceremonyTTL)
+	writeJSON(w, http.StatusOK, assertion.Response)
+}
+
+// handleActionBegin checks the request and returns passkey options for a
+// tap that authorizes exactly this action.
+func (s *Server) handleActionBegin(w http.ResponseWriter, r *http.Request) {
+	sess, req, reason := s.beginRequest(w, r)
+	if sess == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -97,51 +125,39 @@ func (s *Server) handleActionBegin(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusConflict, "That doesn't apply to this account any more. Reload the page.")
 		return
 	}
-	user, err := s.adminUserFor(ctx, sess.email)
-	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "Couldn't start the passkey check.")
-		return
-	}
-	assertion, sd, err := s.wa.BeginLogin(user, webauthn.WithUserVerification(protocol.VerificationRequired))
-	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "Couldn't start the passkey check.")
-		return
-	}
-	id := s.sessions.putCeremony(&ceremony{data: *sd, email: sess.email, action: &pendingAction{
-		report: rep.ID, account: rep.ReportedAccount, action: req.Action, reason: reason, csrf: sess.csrf,
-	}})
-	s.setCookie(w, "relayadmin-action", id, ceremonyTTL)
-	writeJSON(w, http.StatusOK, assertion.Response)
+	s.startTap(w, ctx, sess, &pendingAction{report: rep.ID, account: rep.ReportedAccount, action: req.Action, reason: reason})
 }
 
-// handleActionFinish checks the tap, writes the audit entry, then asks relayd.
-func (s *Server) handleActionFinish(w http.ResponseWriter, r *http.Request) {
+// checkTap checks the passkey answer against the pending action for the
+// path's id. On success the tap is spent and the caller may act.
+func (s *Server) checkTap(w http.ResponseWriter, r *http.Request, ctx context.Context, isFor func(*pendingAction) bool) (*session, *pendingAction, *Passkey) {
 	if !isJSON(r) {
 		jsonError(w, http.StatusUnsupportedMediaType, "expected JSON")
-		return
+		return nil, nil, nil
 	}
 	c := s.sessions.takeCeremony(s.cookie(r, "relayadmin-action"))
 	s.clearCookie(w, "relayadmin-action")
 	sess := s.currentSession(r, true)
 	if sess == nil {
 		jsonError(w, http.StatusUnauthorized, "Your session ended. Sign in again.")
-		return
+		return nil, nil, nil
 	}
 	email := sess.email
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	if c == nil || c.action == nil || c.email != email || !csrfMatches(c.action.csrf, sess.csrf) ||
-		c.action.report != r.PathValue("id") {
+	if c == nil || c.action == nil || c.email != email || !csrfMatches(c.action.csrf, sess.csrf) || !isFor(c.action) {
 		jsonError(w, http.StatusBadRequest, "That took too long. Try again.")
-		return
+		return nil, nil, nil
 	}
 	if locked, _ := s.sessions.locked(email); locked {
 		jsonError(w, http.StatusTooManyRequests, "Passkey checks are locked for a while after too many failures.")
-		return
+		return nil, nil, nil
 	}
 	a := c.action
+	target := a.account
+	if target == "" {
+		target = a.appeal
+	}
 	fail := func(why string) {
-		_ = s.audit(ctx, email, ActionSignInFailed, a.account, "passkey check for "+a.action+": "+why)
+		_ = s.audit(ctx, email, ActionSignInFailed, target, "passkey check for "+a.action+": "+why)
 		if s.sessions.fail(email) {
 			_ = s.audit(ctx, email, ActionSignInLocked, "", fmt.Sprintf("%d failures", maxFailures))
 		}
@@ -150,32 +166,44 @@ func (s *Server) handleActionFinish(w http.ResponseWriter, r *http.Request) {
 	parsed, err := protocol.ParseCredentialRequestResponseBody(r.Body)
 	if err != nil {
 		fail("malformed response")
-		return
+		return nil, nil, nil
 	}
 	user, err := s.adminUserFor(ctx, email)
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "Couldn't check the passkey.")
-		return
+		return nil, nil, nil
 	}
 	cred, err := s.wa.ValidateLogin(user, c.data, parsed)
 	if err != nil {
 		fail("passkey not accepted")
-		return
+		return nil, nil, nil
 	}
 	p, err := s.store.Passkey(ctx, cred.ID)
 	if err != nil || p.Email != email {
 		fail("passkey not found")
-		return
+		return nil, nil, nil
 	}
 	if cred.Authenticator.CloneWarning {
 		fail("signature counter went backwards (possible cloned key): " + p.Name)
-		return
+		return nil, nil, nil
 	}
 	if err := s.store.PasskeyUsed(ctx, p.CredentialID, *cred); err != nil {
 		jsonError(w, http.StatusInternalServerError, "Couldn't check the passkey.")
-		return
+		return nil, nil, nil
 	}
 	s.sessions.succeeded(email)
+	return sess, a, p
+}
+
+// handleActionFinish checks the tap, writes the audit entry, then asks relayd.
+func (s *Server) handleActionFinish(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	sess, a, p := s.checkTap(w, r, ctx, func(a *pendingAction) bool { return a.report != "" && a.report == r.PathValue("id") })
+	if sess == nil {
+		return
+	}
+	email := sess.email
 
 	// The account may have changed since the page was drawn.
 	rep, err := s.store.Report(ctx, a.report)

@@ -36,6 +36,30 @@ type Store interface {
 	// ReportContent is what the reporter wrote and chose to forward.
 	ReportContent(ctx context.Context, id string) (*ReportContent, error)
 	SetReportStatus(ctx context.Context, id, status string) error
+
+	// Appeals lists banned iPhones' review requests newest first; status ""
+	// means all of them.
+	Appeals(ctx context.Context, status string, limit int) ([]Appeal, error)
+	Appeal(ctx context.Context, id string) (*Appeal, error)
+}
+
+// Appeal statuses (relayd's store.Appeal*).
+const (
+	AppealOpen     = "open"
+	AppealApproved = "approved"
+	AppealDeclined = "declined"
+	AppealRedeemed = "redeemed"
+)
+
+// Appeal is a banned iPhone's request for review: no token, no secret.
+type Appeal struct {
+	ID        string
+	Status    string
+	CreatedAt int64
+	DecidedAt int64
+	Message   string
+	// BanMonth is when Apple says the phone was marked, YYYY-MM.
+	BanMonth string
 }
 
 // Report statuses.
@@ -107,6 +131,7 @@ type Totals struct {
 	OldestQueuedMs int64
 	Reports        int64
 	OpenReports    int64
+	OpenAppeals    int64
 	DatabaseBytes  int64
 }
 
@@ -267,8 +292,8 @@ func (d *DB) Enroll(ctx context.Context, token []byte, p Passkey) error {
 
 func (d *DB) Totals(ctx context.Context) (Totals, error) {
 	var t Totals
-	err := d.pool.QueryRow(ctx, `SELECT accounts, devices, queued, oldest_queued_ms, reports, open_reports, database_bytes FROM admin_totals`).
-		Scan(&t.Accounts, &t.Devices, &t.Queued, &t.OldestQueuedMs, &t.Reports, &t.OpenReports, &t.DatabaseBytes)
+	err := d.pool.QueryRow(ctx, `SELECT accounts, devices, queued, oldest_queued_ms, reports, open_reports, open_appeals, database_bytes FROM admin_totals`).
+		Scan(&t.Accounts, &t.Devices, &t.Queued, &t.OldestQueuedMs, &t.Reports, &t.OpenReports, &t.OpenAppeals, &t.DatabaseBytes)
 	return t, err
 }
 
@@ -354,4 +379,40 @@ func (d *DB) SetReportStatus(ctx context.Context, id, status string) error {
 		return errNotFound
 	}
 	return nil
+}
+
+func scanAppeal(row pgx.Row) (*Appeal, error) {
+	var a Appeal
+	err := row.Scan(&a.ID, &a.Status, &a.CreatedAt, &a.DecidedAt, &a.Message, &a.BanMonth)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+const appealColumns = `id, status, created_at, decided_at, message, ban_month`
+
+func (d *DB) Appeals(ctx context.Context, status string, limit int) ([]Appeal, error) {
+	rows, err := d.pool.Query(ctx, `SELECT `+appealColumns+` FROM admin_appeals
+		WHERE $1 = '' OR status = $1 ORDER BY created_at DESC, id LIMIT $2`, status, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Appeal
+	for rows.Next() {
+		a, err := scanAppeal(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *a)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) Appeal(ctx context.Context, id string) (*Appeal, error) {
+	return scanAppeal(d.pool.QueryRow(ctx, `SELECT `+appealColumns+` FROM admin_appeals WHERE id = $1`, id))
 }

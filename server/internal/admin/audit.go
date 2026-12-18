@@ -38,6 +38,10 @@ const (
 	ActionAccountBanned      = "account_banned"
 	ActionAccountBanResult   = "account_ban_result"
 	ActionAccountFailed      = "account_action_failed"
+	ActionAppealApproved     = "appeal_approved"
+	ActionAppealDeclined     = "appeal_declined"
+	ActionAppealResult       = "appeal_result"
+	ActionAppealFailed       = "appeal_action_failed"
 	auditHashSize            = sha256.Size
 )
 

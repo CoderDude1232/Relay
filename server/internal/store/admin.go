@@ -58,7 +58,8 @@ END $$`,
     (SELECT coalesce(min(created_at), 0) FROM message_queue) AS oldest_queued_ms,
     (SELECT count(*) FROM reports)                        AS reports,
     pg_database_size(current_database())                  AS database_bytes,
-    (SELECT count(*) FROM reports WHERE status = 'open')  AS open_reports`,
+    (SELECT count(*) FROM reports WHERE status = 'open')  AS open_reports,
+    (SELECT count(*) FROM device_appeals WHERE status = 'open') AS open_appeals`,
 	// Account creation times are already rounded to the day.
 	`CREATE OR REPLACE VIEW admin_signups_by_day AS
     SELECT created_at / 86400000 AS day, count(*) AS accounts
@@ -85,6 +86,9 @@ END $$`,
       FROM reports r
       LEFT JOIN accounts a ON a.id = r.reported_account
       LEFT JOIN accounts b ON b.id = r.reporter_account`,
+	// Banned iPhones asking for review (stage 3b): no token or secret.
+	`CREATE OR REPLACE VIEW admin_appeals AS
+    SELECT id, status, created_at, decided_at, message, ban_month FROM device_appeals`,
 	// What the reporter wrote and chose to forward. The panel reads it only
 	// after an audit-logged click.
 	`CREATE OR REPLACE VIEW admin_report_content AS

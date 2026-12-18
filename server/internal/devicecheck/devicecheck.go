@@ -90,21 +90,29 @@ func newClient(key *ecdsa.PrivateKey, keyID, teamID string, hosts []string) *Cli
 // Banned reports bit0 for the device the token came from. A device Apple has
 // no bits for is not banned.
 func (c *Client) Banned(ctx context.Context, token string) (bool, error) {
+	banned, _, err := c.Query(ctx, token)
+	return banned, err
+}
+
+// Query is Banned plus the month Apple last changed the bits (YYYY-MM, ""
+// if never).
+func (c *Client) Query(ctx context.Context, token string) (banned bool, month string, err error) {
 	body, err := c.call(ctx, "/v1/query_two_bits", token, nil)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	// "Bit State Not Found" comes back as a 200 with a plain-text body.
 	if !bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) {
-		return false, nil
+		return false, "", nil
 	}
 	var bits struct {
-		Bit0 bool `json:"bit0"`
+		Bit0       bool   `json:"bit0"`
+		LastUpdate string `json:"last_update_time"`
 	}
 	if err := json.Unmarshal(body, &bits); err != nil {
-		return false, fmt.Errorf("devicecheck: query answer: %w", err)
+		return false, "", fmt.Errorf("devicecheck: query answer: %w", err)
 	}
-	return bits.Bit0, nil
+	return bits.Bit0, bits.LastUpdate, nil
 }
 
 // SetBanned sets or clears bit0 for the device the token came from.

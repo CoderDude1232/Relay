@@ -63,6 +63,21 @@ BEGIN
     END IF;
     RETURN NEW;
 END $$`,
+	// A banned iPhone's owner asking for it back (a phone sold on). The
+	// secret, kept in the app's Keychain, lets that phone check and redeem
+	// the appeal later with a fresh token, since tokens don't last. The
+	// stored token is cleared once decided.
+	`CREATE TABLE IF NOT EXISTS device_appeals (
+    id          TEXT   PRIMARY KEY,
+    secret_hash BYTEA  NOT NULL,
+    token       TEXT,
+    message     TEXT   NOT NULL DEFAULT '',
+    ban_month   TEXT   NOT NULL DEFAULT '',
+    status      TEXT   NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'approved', 'declined', 'redeemed')),
+    created_at  BIGINT NOT NULL,
+    decided_at  BIGINT NOT NULL DEFAULT 0
+)`,
+	`CREATE INDEX IF NOT EXISTS idx_device_appeals_status ON device_appeals (status, created_at)`,
 	`DROP TRIGGER IF EXISTS accounts_refuse_banned ON accounts`,
 	`CREATE TRIGGER accounts_refuse_banned
     BEFORE INSERT OR UPDATE OF email_token, phone_token, identity_link, supabase_user_id ON accounts
@@ -160,4 +175,65 @@ func (s *Store) IdentifierBanned(kind string, value []byte) (bool, error) {
 	err := s.db.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM banned_identifiers WHERE kind = $1 AND hash = relay_banned_hash($1, $2))`,
 		kind, value).Scan(&banned)
 	return banned, err
+}
+
+// Appeal statuses.
+const (
+	AppealOpen     = "open"
+	AppealApproved = "approved"
+	AppealDeclined = "declined"
+	AppealRedeemed = "redeemed"
+)
+
+// DeviceAppeal is a banned iPhone's request for review.
+type DeviceAppeal struct {
+	ID         string
+	SecretHash []byte
+	Token      string // "" once decided
+	Message    string
+	BanMonth   string // when Apple says bit0 was set, YYYY-MM
+	Status     string
+	CreatedAt  int64
+	DecidedAt  int64
+}
+
+// CreateAppeal records an appeal. secretHash is SHA-256 of the secret the
+// app keeps.
+func (s *Store) CreateAppeal(id string, secretHash []byte, token, message, banMonth string) error {
+	_, err := s.db.Exec(context.Background(), `INSERT INTO device_appeals (id, secret_hash, token, message, ban_month, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6)`, id, secretHash, token, message, banMonth, time.Now().UnixMilli())
+	return err
+}
+
+// Appeal reads one appeal. ErrNotFound if there's none.
+func (s *Store) Appeal(id string) (*DeviceAppeal, error) {
+	var a DeviceAppeal
+	err := s.db.QueryRow(context.Background(), `SELECT id, secret_hash, COALESCE(token, ''), message, ban_month, status, created_at, decided_at
+		FROM device_appeals WHERE id = $1`, id).Scan(&a.ID, &a.SecretHash, &a.Token, &a.Message, &a.BanMonth, &a.Status, &a.CreatedAt, &a.DecidedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &a, err
+}
+
+// DecideAppeal moves an appeal from `from` to `to` and forgets its token.
+// ErrNotFound if it isn't in `from` any more.
+func (s *Store) DecideAppeal(id, from, to string) error {
+	tag, err := s.db.Exec(context.Background(), `UPDATE device_appeals SET status = $1, token = NULL,
+		decided_at = CASE WHEN decided_at = 0 THEN $2 ELSE decided_at END WHERE id = $3 AND status = $4`,
+		to, time.Now().UnixMilli(), id, from)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// OpenAppeals counts appeals waiting for a decision.
+func (s *Store) OpenAppeals() (int, error) {
+	var n int
+	err := s.db.QueryRow(context.Background(), `SELECT count(*) FROM device_appeals WHERE status = 'open'`).Scan(&n)
+	return n, err
 }

@@ -36,3 +36,7 @@ GRANT SELECT, INSERT, DELETE ON admin_enroll_tokens TO relayadmin;
 GRANT SELECT ON admin_reports, admin_report_content TO relayadmin;
 GRANT SELECT (id, status), UPDATE (status) ON reports TO relayadmin;
 
+-- Stage 3b: appeals from banned iPhones, read-only (no token or secret).
+-- Approving and declining go through relayd's admin socket.
+GRANT SELECT ON admin_appeals TO relayadmin;
+

@@ -379,6 +379,30 @@ public struct RelayAPIClient: Sendable {
         public let email: String
     }
 
+    // MARK: - Appeals from a blocked iPhone (server README "Bans")
+
+    /// Asks for this blocked iPhone to be reviewed. The request carries a
+    /// fresh DeviceCheck token; keep the returned secret (Keychain) to check
+    /// on it and redeem it later.
+    public func requestDeviceAppeal(message: String) async throws -> (id: String, secret: String) {
+        struct Response: Decodable { let id: String; let secret: String }
+        let r: Response = try await request("POST", "v1/device-check/appeals", body: ["message": message], authenticated: false)
+        return (r.id, r.secret)
+    }
+
+    /// "open", "approved", "declined" or "redeemed".
+    public func deviceAppealStatus(id: String, secret: String) async throws -> String {
+        struct Response: Decodable { let status: String }
+        let r: Response = try await request("POST", "v1/device-check/appeals/\(id)/status", body: ["secret": secret], authenticated: false)
+        return r.status
+    }
+
+    /// Unblocks this iPhone once the appeal is approved (409 if it isn't).
+    public func redeemDeviceAppeal(id: String, secret: String) async throws {
+        try await requestExpectingNoContent(
+            "POST", "v1/device-check/appeals/\(id)/redeem", body: ["secret": secret], authenticated: false)
+    }
+
     /// Emails a 6-digit code. `reset` is for a forgotten account password.
     public func requestEmailCode(_ email: String, reset: Bool = false) async throws {
         try await requestExpectingNoContent(

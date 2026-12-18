@@ -55,6 +55,8 @@ func (s *Server) mountAdminAccountRoutes(mux *http.ServeMux) {
 	}))
 	mux.HandleFunc("POST /accounts/{id}/delete", s.adminAccount(s.deleteAccountData))
 	mux.HandleFunc("POST /accounts/{id}/ban", s.handleAdminBan)
+	mux.HandleFunc("POST /appeals/{id}/approve", s.handleAdminAppeal(true))
+	mux.HandleFunc("POST /appeals/{id}/decline", s.handleAdminAppeal(false))
 }
 
 func (s *Server) adminAccount(act func(ctx context.Context, id string) error) http.HandlerFunc {

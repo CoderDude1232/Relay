@@ -200,9 +200,15 @@ identifiers do.
     `-require-device-check` is turned on, once every build in use sends one.
   - If Apple's service doesn't answer, relayd lets the request through and
     logs it (an outage there shouldn't stop every sign-up).
-  - **Unban (not built yet):** the app's "can't use Relay" screen has a
-    "Request a review" button that sends a fresh token with the request;
-    clearing the bit needs that token (e.g. a phone sold to someone else).
+  - **Unban (built 2026-12-18):** the app's "can't use Relay" screen has
+    a "Request a Review" button that sends a fresh token and a message; the
+    phone keeps a secret in its Keychain to check back. The panel's
+    **Appeals** tab lists them (message, when asked, the month Apple marked
+    the phone; never which account was banned, which Relay no longer
+    knows). Unblock and Decline each need a reason and a passkey tap,
+    audited first like the account actions. Unblocking clears bit0 at once
+    if the stored token still works, or when the phone next checks.
+    Unblocking a phone doesn't lift the old account's identifier bans.
   - As built: the "ban" action goes through relayd's admin socket like the
     others. Identifier bans are enforced by a trigger on `accounts`, so
     every write that sets an email, phone, identity link or Supabase id is

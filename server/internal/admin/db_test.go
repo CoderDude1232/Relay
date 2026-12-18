@@ -139,4 +139,31 @@ func TestDB(t *testing.T) {
 		t.Fatal("status set on a report that doesn't exist")
 	}
 	_, _ = db.pool.Exec(ctx, `DELETE FROM reports WHERE reported_account = $1`, reported)
+
+	// Appeals: the panel sees the message and month, never the token.
+	appeal := "b0000000-0000-4000-8000-000000000001"
+	_, _ = db.pool.Exec(ctx, `DELETE FROM device_appeals WHERE id = $1`, appeal)
+	if err := st.CreateAppeal(appeal, []byte("hash"), "device-token", "sold to me", "2026-06"); err != nil {
+		t.Fatal(err)
+	}
+	a, err := db.Appeal(ctx, appeal)
+	if err != nil || a.Status != AppealOpen || a.Message != "sold to me" || a.BanMonth != "2026-06" {
+		t.Fatalf("Appeal = %+v, %v", a, err)
+	}
+	if list, err := db.Appeals(ctx, AppealOpen, 50); err != nil || len(list) == 0 {
+		t.Fatalf("Appeals = %d, %v", len(list), err)
+	}
+	if totals, err := db.Totals(ctx); err != nil || totals.OpenAppeals < 1 {
+		t.Fatalf("Totals = %+v, %v", totals, err)
+	}
+	if err := st.DecideAppeal(appeal, "open", "approved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DecideAppeal(appeal, "open", "declined"); err == nil {
+		t.Fatal("an appeal was decided twice")
+	}
+	if got, _ := st.Appeal(appeal); got.Token != "" || got.DecidedAt == 0 {
+		t.Fatalf("decided appeal kept its token: %+v", got)
+	}
+	_, _ = db.pool.Exec(ctx, `DELETE FROM device_appeals WHERE id = $1`, appeal)
 }

@@ -89,6 +89,7 @@
           <dt>Devices</dt><dd>{{.Devices}}</dd>
           <dt>Abuse reports held</dt><dd>{{.Reports}}</dd>
           <dt>Waiting for review</dt><dd>{{if .OpenReports}}<a href="/reports" class="warn">{{.OpenReports}}</a>{{else}}0{{end}}</dd>
+          <dt>Appeals waiting</dt><dd>{{if .OpenAppeals}}<a href="/appeals" class="warn">{{.OpenAppeals}}</a>{{else}}0{{end}}</dd>
         </dl>
       {{end}}
       {{if .Signups}}

@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -23,6 +24,8 @@ type StatusSource interface {
 // errNotFound when relayd has no such account.
 type AccountActions interface {
 	AccountAction(ctx context.Context, accountID, action string) (note string, err error)
+	// AppealAction approves or declines a banned iPhone's appeal.
+	AppealAction(ctx context.Context, appealID, action string) (note string, err error)
 }
 
 // SocketStatus asks relayd over its admin socket (relayd -admin-socket).
@@ -58,6 +61,51 @@ func (s *SocketStatus) Status(ctx context.Context) (*api.AdminStatus, error) {
 		return nil, err
 	}
 	return &st, nil
+}
+
+// AppealAction asks relayd to approve or decline an appeal.
+func (s *SocketStatus) AppealAction(ctx context.Context, appealID, action string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://relayd/appeals/"+url.PathEscape(appealID)+"/"+action, nil)
+	if err != nil {
+		return "", err
+	}
+	client := *s.client
+	client.Timeout = 0
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<12))
+	switch resp.StatusCode {
+	case http.StatusOK:
+		var res api.AppealResult
+		if err := json.Unmarshal(body, &res); err != nil {
+			return "", fmt.Errorf("relayd %s: %w", action, err)
+		}
+		return appealNote(action, res), nil
+	case http.StatusNotFound:
+		return "", errNotFound
+	case http.StatusConflict:
+		return "", errAlreadyDecided
+	default:
+		return "", fmt.Errorf("relayd %s: %s", action, resp.Status)
+	}
+}
+
+var errAlreadyDecided = errors.New("already decided")
+
+func appealNote(action string, res api.AppealResult) string {
+	switch {
+	case action != "approve":
+		return "declined; the phone stays blocked"
+	case res.Cleared:
+		return "approved; the phone is unblocked"
+	default:
+		return "approved; the phone is unblocked when it next checks"
+	}
 }
 
 func banNote(res api.BanResult) string {

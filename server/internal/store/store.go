@@ -2715,7 +2715,7 @@ func (s *Store) Dequeue(envelopeID, accountID string, deviceID uint32) error {
 //   - message_queue: envelopes older than 14 days
 //   - encrypted_group_invites, provisioning_sessions: expired
 //   - contact_invites: expired or already used (single-use)
-//   - reports: older than 180 days
+//   - reports, device_appeals: older than 180 days
 //   - nuke_commands: older than an hour (delivered or stale; see nukeRetentionMillis)
 //   - released_usernames: once the 7-day reuse cooldown has ended
 //   - supporter_issuance, supporter_spent: once the transaction or period ends
@@ -2733,6 +2733,7 @@ func (s *Store) PurgeExpired() error {
 		{`DELETE FROM provisioning_sessions WHERE expires_at < $1`, now},
 		{`DELETE FROM contact_invites WHERE expires_at < $1 OR used_at <> 0`, now},
 		{`DELETE FROM reports WHERE created_at < $1`, now - reportTTLMillis},
+		{`DELETE FROM device_appeals WHERE created_at < $1`, now - reportTTLMillis},
 		{`DELETE FROM nuke_commands WHERE created_at < $1`, now - nukeRetentionMillis},
 		{`DELETE FROM released_usernames WHERE released_at < $1`, now - UsernameReuseCooldown.Milliseconds()},
 		{`DELETE FROM supporter_issuance WHERE expires_at < $1`, now},

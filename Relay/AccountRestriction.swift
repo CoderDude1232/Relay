@@ -4,7 +4,9 @@
 //
 
 import DeviceCheck
+import Foundation
 import RelayKit
+import Security
 import SwiftUI
 
 /// Why the relay has stopped serving this account or iPhone (server README
@@ -36,6 +38,41 @@ enum DeviceCheckTokens {
     }
 }
 
+/// A blocked iPhone's review request, kept in this iPhone's Keychain (not
+/// the App Group, not wiped on sign-out) so it can be checked and redeemed
+/// later, after a reinstall too.
+nonisolated struct DeviceAppeal: Codable, Equatable {
+    let id: String
+    let secret: String
+
+    private static let query: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword,
+        kSecAttrService: "app.relaymsg.device-appeal",
+        kSecAttrAccount: "appeal",
+    ]
+
+    static func load() -> DeviceAppeal? {
+        var q = query
+        q[kSecReturnData] = true
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+        return try? JSONDecoder().decode(DeviceAppeal.self, from: data)
+    }
+
+    func save() {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        SecItemDelete(Self.query as CFDictionary)
+        var q = Self.query
+        q[kSecValueData] = data
+        q[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(q as CFDictionary, nil)
+    }
+
+    static func clear() {
+        SecItemDelete(query as CFDictionary)
+    }
+}
+
 struct AccountRestrictedView: View {
     let restriction: AccountRestriction
     @Environment(AppModel.self) private var model
@@ -44,6 +81,9 @@ struct AccountRestrictedView: View {
     @State private var confirmingSignOut = false
     @State private var deleting = false
     @State private var errorMessage: String?
+    @State private var appeal = DeviceAppeal.load()
+    @State private var appealStatus: String?
+    @State private var writingAppeal = false
 
     var body: some View {
         VStack(spacing: 20) {
@@ -56,7 +96,7 @@ struct AccountRestrictedView: View {
                 .multilineTextAlignment(.center)
             Text(restriction == .suspended
                  ? "Relay has suspended this account after reports that it broke the rules. While it's suspended you can't send or receive messages or make calls.\n\nYou can still delete the account."
-                 : "Relay has blocked this iPhone after an account on it broke the rules. Signing up or in again won't work on it, even after reinstalling the app.")
+                 : "Relay has blocked this iPhone after an account on it broke the rules. Signing up or in again won't work on it, even after reinstalling the app.\n\nIf you got this iPhone second-hand, or think it's a mistake, you can ask for a review.")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -66,7 +106,36 @@ struct AccountRestrictedView: View {
                     .foregroundStyle(.red)
                     .multilineTextAlignment(.center)
             }
+            if restriction == .deviceBanned, let line = appealLine {
+                Text(line)
+                    .font(.callout)
+                    .multilineTextAlignment(.center)
+            }
             VStack(spacing: 12) {
+                if restriction == .deviceBanned {
+                    if appeal == nil || appealStatus == "declined" {
+                        Button {
+                            writingAppeal = true
+                        } label: {
+                            Text("Request a Review").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .disabled(checking)
+                    } else {
+                        Button {
+                            Task { await checkAppeal() }
+                        } label: {
+                            Group {
+                                if checking { ProgressView() } else { Text("Check Again") }
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .disabled(checking)
+                    }
+                }
                 if restriction == .suspended, case .ready = model.phase {
                     Button {
                         Task { await checkAgain() }
@@ -104,6 +173,16 @@ struct AccountRestrictedView: View {
         }
         .padding(28)
         .interactiveDismissDisabled()
+        .task {
+            if restriction == .deviceBanned, appeal != nil { await checkAppeal() }
+        }
+        .sheet(isPresented: $writingAppeal) {
+            DeviceAppealForm { created in
+                appeal = created
+                appealStatus = "open"
+                errorMessage = nil
+            }
+        }
         .confirmationDialog("Delete your Relay account?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete Account", role: .destructive) { Task { await deleteAccount() } }
         } message: {
@@ -116,6 +195,41 @@ struct AccountRestrictedView: View {
             }
         } message: {
             Text("Messages that aren't in your encrypted message history backup can't be recovered afterwards.")
+        }
+    }
+
+    private var appealLine: String? {
+        guard appeal != nil else { return nil }
+        switch appealStatus {
+        case "open": return "Your review request is waiting. Check back later."
+        case "declined": return "Your review request was declined."
+        case "approved": return "Approved. Unblocking this iPhone…"
+        default: return nil
+        }
+    }
+
+    /// Checks the review request; an approved one unblocks this iPhone.
+    private func checkAppeal() async {
+        guard let appeal else { return }
+        checking = true
+        errorMessage = nil
+        defer { checking = false }
+        let api = RelayAPIClient(baseURL: RelayConfig.serverURL, credentials: nil, session: RelayTLS.sharedSession)
+        do {
+            let status = try await api.deviceAppealStatus(id: appeal.id, secret: appeal.secret)
+            appealStatus = status
+            guard status == "approved" || status == "redeemed" else { return }
+            try await api.redeemDeviceAppeal(id: appeal.id, secret: appeal.secret)
+            DeviceAppeal.clear()
+            self.appeal = nil
+            model.accountRestriction = nil
+        } catch RelayAPIError.http(404, _) {
+            // Gone (kept 180 days): ask again.
+            DeviceAppeal.clear()
+            self.appeal = nil
+            appealStatus = nil
+        } catch {
+            errorMessage = FriendlyError.message(for: error)
         }
     }
 
@@ -149,3 +263,62 @@ struct AccountRestrictedView: View {
         }
     }
 }
+
+/// What the person writes when asking for a blocked iPhone to be reviewed.
+private struct DeviceAppealForm: View {
+    let onSent: (DeviceAppeal) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var message = ""
+    @State private var sending = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("For example, where you got this iPhone", text: $message, axis: .vertical)
+                        .lineLimit(4...10)
+                } footer: {
+                    Text("Relay reviews blocked iPhones by hand. The request comes from this iPhone; Relay can't see who used it before.")
+                }
+                if let errorMessage {
+                    Section { Text(errorMessage).foregroundStyle(.red) }
+                }
+            }
+            .navigationTitle("Request a Review")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if sending {
+                        ProgressView()
+                    } else {
+                        Button("Send") { Task { await send() } }
+                            .disabled(message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || message.count > 1000)
+                    }
+                }
+            }
+        }
+    }
+
+    private func send() async {
+        sending = true
+        errorMessage = nil
+        defer { sending = false }
+        let api = RelayAPIClient(baseURL: RelayConfig.serverURL, credentials: nil, session: RelayTLS.sharedSession)
+        do {
+            let created = try await api.requestDeviceAppeal(message: message.trimmingCharacters(in: .whitespacesAndNewlines))
+            let appeal = DeviceAppeal(id: created.id, secret: created.secret)
+            appeal.save()
+            onSent(appeal)
+            dismiss()
+        } catch RelayAPIError.http(409, _) {
+            errorMessage = "This iPhone isn't blocked any more. Close this and try signing in again."
+        } catch {
+            errorMessage = FriendlyError.message(for: error)
+        }
+    }
+}
+

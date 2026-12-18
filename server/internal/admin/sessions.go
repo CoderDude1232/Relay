@@ -44,6 +44,7 @@ type ceremony struct {
 
 type pendingAction struct {
 	report  string
+	appeal  string
 	account string
 	action  string
 	reason  string

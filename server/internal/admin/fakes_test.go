@@ -19,6 +19,7 @@ type memStore struct {
 	tokens    map[string]EnrollToken
 	failAudit bool
 	reports   []Report
+	appeals   []Appeal
 	content   map[string]ReportContent
 	// contentReads counts ReportContent calls.
 	contentReads int
@@ -247,4 +248,47 @@ func (f *fakeAccounts) AccountAction(_ context.Context, id, action string) (stri
 		return "1 device not marked yet; deleted once it is", nil
 	}
 	return "", nil
+}
+
+func (m *memStore) Appeals(_ context.Context, status string, limit int) ([]Appeal, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Appeal
+	for i := len(m.appeals) - 1; i >= 0 && len(out) < limit; i-- {
+		if status == "" || m.appeals[i].Status == status {
+			out = append(out, m.appeals[i])
+		}
+	}
+	return out, nil
+}
+
+func (m *memStore) Appeal(_ context.Context, id string) (*Appeal, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, a := range m.appeals {
+		if a.ID == id {
+			return &a, nil
+		}
+	}
+	return nil, errNotFound
+}
+
+func (f *fakeAccounts) AppealAction(_ context.Context, id, action string) (string, error) {
+	if f.fail {
+		return "", errors.New("relayd down")
+	}
+	f.calls = append(f.calls, action+" "+id)
+	m := f.store
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.appeals {
+		if m.appeals[i].ID == id {
+			if action == "approve" {
+				m.appeals[i].Status = AppealApproved
+			} else {
+				m.appeals[i].Status = AppealDeclined
+			}
+		}
+	}
+	return "approved; the phone is unblocked", nil
 }

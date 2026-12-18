@@ -117,6 +117,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /reports/{id}/status", s.handleReportStatus)
 	mux.HandleFunc("POST /reports/{id}/action/begin", s.handleActionBegin)
 	mux.HandleFunc("POST /reports/{id}/action/finish", s.handleActionFinish)
+	mux.HandleFunc("GET /appeals", s.handleAppeals)
+	mux.HandleFunc("POST /appeals/{id}/action/begin", s.handleAppealBegin)
+	mux.HandleFunc("POST /appeals/{id}/action/finish", s.handleAppealFinish)
 	return s.secureHeaders(s.requireIdentity(mux))
 }
 
