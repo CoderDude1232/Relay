@@ -1271,6 +1271,7 @@ private struct NewChatSheet: View {
     @State private var showingInvite = false
     @State private var searchText = ""
     @State private var startingContactEmail: String?
+    @State private var addressBook: [AddressBookContact] = []
     @State private var invitePayload: InvitePayload?
     @State private var addError: String?
     /// Set when the lookup failed (503 or offline). Contacts are then shown
@@ -1617,9 +1618,9 @@ private struct NewChatSheet: View {
         }
 
         // enumerateContacts is synchronous and slow; keep it off the main thread.
-        let raw = await Task.detached(priority: .userInitiated) { Self.readAddressBook() }.value
+        let raw = await Task.detached(priority: .userInitiated) { AddressBookContact.readAll() }.value
 
-        // If two contacts share an email, keep the first.
+        // If two contacts share an email or number, keep the first.
         var seen = Set<String>()
         let deduped = raw.filter { entry in
             let keys = entry.emails + entry.phones
@@ -1628,54 +1629,43 @@ private struct NewChatSheet: View {
             return isNew
         }
 
-        let entries = deduped.map { ContactEntry(name: $0.name, emails: $0.emails, phones: $0.phones, avatar: $0.avatar) }
-        contacts = entries
+        addressBook = deduped
+        contacts = deduped.map {
+            ContactEntry(name: $0.name.isEmpty ? ($0.emails.first ?? $0.phones.first.map(PhoneNumbers.display) ?? "") : $0.name,
+                         emails: $0.emails, phones: $0.phones, avatar: $0.thumbnail)
+        }
         isLoadingContacts = false
         await checkRelayStatus()
     }
 
-    private nonisolated static func readAddressBook() -> [(name: String, emails: [String], phones: [String], avatar: Data?)] {
-        let keys = [CNContactGivenNameKey, CNContactFamilyNameKey,
-                    CNContactEmailAddressesKey, CNContactPhoneNumbersKey,
-                    CNContactThumbnailImageDataKey,
-                    CNContactImageDataAvailableKey] as [CNKeyDescriptor]
-        let request = CNContactFetchRequest(keysToFetch: keys)
-        request.sortOrder = .givenName
-
-        var raw: [(name: String, emails: [String], phones: [String], avatar: Data?)] = []
-        try? CNContactStore().enumerateContacts(with: request) { contact, _ in
-            let emails = contact.emailAddresses.map { ($0.value as String).lowercased().trimmingCharacters(in: .whitespaces) }
-            let phones = contact.phoneNumbers.map { $0.value.stringValue }
-            guard !emails.isEmpty || !phones.isEmpty else { return }
-            let name = "\(contact.givenName) \(contact.familyName)".trimmingCharacters(in: .whitespaces)
-            let avatar = contact.imageDataAvailable ? contact.thumbnailImageData : nil
-            raw.append((name: name.isEmpty ? (emails.first ?? phones.first ?? "") : name,
-                        emails: emails, phones: phones, avatar: avatar))
-        }
-        return raw
-    }
-
-    /// Matches every contact email against the directory in one blinded batch.
-    /// A failure is shown as an error with Retry, not as "not on Relay", which
-    /// would offer Invite to people already here.
+    /// Matches every contact email and number against the directory in one
+    /// blinded batch. A failure is shown as an error with Retry, not as "not on
+    /// Relay", which would offer Invite to people already here.
     private func checkRelayStatus() async {
         discoveryError = nil
         for i in contacts.indices { contacts[i].relayStatus = .checking }
-        let emails = contacts.flatMap(\.emails)
-        guard !emails.isEmpty else {
+        let identifiers = contacts.flatMap { $0.emails + $0.phones }
+        guard !identifiers.isEmpty else {
             for i in contacts.indices { contacts[i].relayStatus = .notOnRelay }
             return
         }
         do {
-            let matches = try await service.discoverContacts(emails: emails)
-            let matched = Set(matches.map { $0.email })
+            let matches = try await service.discoverContacts(emails: identifiers)
+            var usernameFor: [String: String] = [:]
+            for match in matches where usernameFor[match.email] == nil { usernameFor[match.email] = match.username }
             for i in contacts.indices {
-                if let email = contacts[i].emails.first(where: { matched.contains($0) }) {
-                    contacts[i].relayStatus = .onRelay(email: email)
+                let keys = contacts[i].emails + contacts[i].phones
+                if let username = keys.lazy.compactMap({ usernameFor[$0] }).first {
+                    contacts[i].relayStatus = .onRelay(username: username)
                 } else {
                     contacts[i].relayStatus = .notOnRelay
                 }
             }
+            // Remember which contact each account is, for names, photos and calls.
+            service.saveContactLinks(AddressBookContact.links(
+                for: addressBook,
+                matchedIdentifiers: Dictionary(matches.map { ($0.email, $0.accountId) }, uniquingKeysWith: { a, _ in a })
+            ))
         } catch {
             for i in contacts.indices { contacts[i].relayStatus = .unknown }
             discoveryError = FriendlyError.message(for: error)
@@ -1696,7 +1686,7 @@ private struct ContactEntry: Identifiable {
 
     enum RelayStatus {
         case checking
-        case onRelay(email: String)
+        case onRelay(username: String)
         case notOnRelay
         /// The lookup failed; we don't know (no Add, no Invite).
         case unknown
@@ -1733,9 +1723,9 @@ private struct ContactRow: View {
         switch entry.relayStatus {
         case .checking:
             ProgressView().controlSize(.mini)
-        case .onRelay(let email):
-            let busy = startingEmail == email
-            Button { onAdd(email) } label: {
+        case .onRelay(let username):
+            let busy = startingEmail == username
+            Button { onAdd(username) } label: {
                 if busy {
                     ProgressView().controlSize(.mini)
                 } else {

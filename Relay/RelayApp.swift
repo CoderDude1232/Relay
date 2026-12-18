@@ -148,6 +148,11 @@ struct RelayApp: App {
                         }
                     }
                 }
+                .onContinueUserActivity(NSStringFromClass(INStartCallIntent.self)) { activity in
+                    // Calling back from Recents or a contact card, or Siri.
+                    guard let intent = activity.interaction?.intent as? INStartCallIntent else { return }
+                    Task { await CallIntentHandler.startCall(from: intent, appDelegate: appDelegate) }
+                }
                 .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
                     // Universal Links:
                     //   https://relaymsg.app/add/<username>   (permanent username link)
@@ -219,6 +224,9 @@ struct RelayApp: App {
         }
         callManager.nameResolver = { account in
             service.displayName(forAccount: account)
+        }
+        callManager.contactPhoneResolver = { account in
+            service.contactLink(forAccount: account).flatMap(ContactCallHandle.phone(for:))
         }
         callManager.isBlockedAccount = { account in
             service.isBlocked(account)
@@ -306,7 +314,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     /// Siri/CarPlay "send a message", handled in the app so it sends immediately.
     func application(_ application: UIApplication, handlerFor intent: INIntent) -> Any? {
-        intent is INSendMessageIntent ? SiriSendHandler(appDelegate: self) : nil
+        switch intent {
+        case is INSendMessageIntent: SiriSendHandler(appDelegate: self)
+        case is INStartCallIntent: CallIntentHandler(appDelegate: self)
+        default: nil
+        }
     }
     /// Notification tap that arrived before the model was wired (cold start).
     var coldStartConversationId: String?

@@ -642,6 +642,7 @@ private struct ChatsSettingsView: View {
     @State private var privateCallMode = CallManager.isPrivateCallModeEnabled
     @State private var showDirectCallsWarning = false
     @AppStorage(CallManager.callsInRecentsKey) private var callsInRecents = false
+    @AppStorage(CallManager.showContactsInCallsKey) private var showContactsInCalls = true
     @AppStorage(InChatSounds.enabledKey) private var inChatSounds = true
     @AppStorage(MessagingService.undoSendKey) private var undoSend = false
     @State private var importingWhatsApp = false
@@ -695,6 +696,8 @@ private struct ChatsSettingsView: View {
                                           showDirectCallsWarning = true
                                       }
                                   }))
+                SettingsToggleRow(systemName: "person.crop.circle.fill", color: .green, title: "Show Contacts in Calls",
+                                  isOn: $showContactsInCalls)
                 SettingsToggleRow(systemName: "clock.arrow.circlepath", color: .green, title: "Show Calls in Recents",
                                   isOn: $callsInRecents)
             } header: {
@@ -707,6 +710,7 @@ private struct ChatsSettingsView: View {
                         Text("Off: the people you call can see your IP address, which can show roughly where you are.")
                             .foregroundStyle(.red)
                     }
+                    Text("Show Contacts in Calls shows the person's contact card when you call someone saved in your Contacts, and lists those calls in the Phone app so you can call back from there. iCloud can sync that call history to your other Apple devices.")
                     Text("Show Calls in Recents lists Relay calls in the Phone app, which can sync them to your other Apple devices through iCloud.")
                 }
             }

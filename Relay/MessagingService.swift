@@ -1913,10 +1913,52 @@ final class MessagingService {
 
     private func resolveDisplayName(forAccount account: String) -> String {
         if let nick = nickname(forAccount: account) { return nick }
+        // The name saved in the user's own Contacts, as people expect from a phone.
+        if let link = contactLink(forAccount: account), !link.name.isEmpty { return link.name }
         if let stored = (try? storage.messages.peerProfile(account: account)) ?? nil,
            let name = stored.displayName, !name.isEmpty { return name }
         if let name = username(forAccount: account) { return name }
         return String(account.prefix(8))
+    }
+
+    // MARK: - Contact links
+
+    private static let contactLinkPrefix = "contact-link:"
+
+    /// The address-book contact this account matched in contact discovery, if any.
+    /// Kept only in the encrypted database.
+    func contactLink(forAccount account: String) -> ContactLink? {
+        guard let data = (try? storage.database.query(
+            "SELECT value FROM kv WHERE key = ?", [.text(Self.contactLinkPrefix + account)]
+        ).first?.first?.data) ?? nil else { return nil }
+        return try? JSONDecoder().decode(ContactLink.self, from: data)
+    }
+
+    /// Records discovery matches (account id → contact). Replaces earlier links
+    /// for those accounts; others are kept.
+    func saveContactLinks(_ links: [String: ContactLink]) {
+        guard !links.isEmpty else { return }
+        for (account, link) in links {
+            guard let data = try? JSONEncoder().encode(link) else { continue }
+            try? storage.database.run("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
+                                      [.text(Self.contactLinkPrefix + account), .blob(data)])
+            nameCache[account] = nil
+            avatarCache[account] = nil
+        }
+        refreshConversations()
+    }
+
+    /// The account whose linked contact has this number (E.164).
+    func account(forLinkedPhone e164: String) -> String? {
+        let rows = (try? storage.database.query(
+            "SELECT key, value FROM kv WHERE key LIKE ?", [.text(Self.contactLinkPrefix + "%")]
+        )) ?? []
+        for row in rows {
+            guard let key = row.first?.string, let data = row.dropFirst().first?.data,
+                  let link = try? JSONDecoder().decode(ContactLink.self, from: data) else { continue }
+            if link.phones.contains(e164) { return String(key.dropFirst(Self.contactLinkPrefix.count)) }
+        }
+        return nil
     }
 
     /// The username only, without nickname or prefix fallback.
@@ -2309,7 +2351,9 @@ final class MessagingService {
         // Our own avatar is in kv, not the profiles table.
         if account == credentials.accountId { return myAvatarData }
         if avatarCache.keys.contains(account) { return avatarCache[account] ?? nil }
+        // Their Relay profile photo first, then the photo in the user's Contacts.
         let data = ((try? storage.messages.peerProfile(account: account)) ?? nil)?.avatarData
+            ?? contactLink(forAccount: account)?.thumbnail
         if avatarCache.count >= 200 { avatarCache.removeAll() }
         avatarCache[account] = data
         return data
@@ -6194,7 +6238,7 @@ final class MessagingService {
             nameComponents: nil,
             displayName: name,
             image: avatarImage,
-            contactIdentifier: nil,
+            contactIdentifier: contactLink(forAccount: account)?.contactId,
             customIdentifier: conversationId
         )
         let intent = INSendMessageIntent(

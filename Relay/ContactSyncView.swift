@@ -206,34 +206,6 @@ struct ContactMatch: Identifiable {
 enum ContactFinder {
     enum Outcome { case denied, failed(String), found([ContactMatch]) }
 
-    /// `identifier` is an email (lowercased) or an E.164 phone number.
-    struct AddressEntry: Sendable { let name: String; let identifier: String; let avatar: Data? }
-
-    nonisolated static func readAddressBook() -> [AddressEntry] {
-        let keys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactEmailAddressesKey,
-                    CNContactPhoneNumbersKey, CNContactThumbnailImageDataKey] as [CNKeyDescriptor]
-        let country = PhoneNumbers.defaultCountry
-        let request = CNContactFetchRequest(keysToFetch: keys)
-        var entries: [AddressEntry] = []
-        try? CNContactStore().enumerateContacts(with: request) { contact, _ in
-            let name = "\(contact.givenName) \(contact.familyName)".trimmingCharacters(in: .whitespaces)
-            for address in contact.emailAddresses {
-                let email = (address.value as String).lowercased()
-                entries.append(AddressEntry(name: name.isEmpty ? email : name,
-                                            identifier: email,
-                                            avatar: contact.thumbnailImageData))
-            }
-            // Numbers without a country code are read as the phone's own country.
-            for phone in contact.phoneNumbers {
-                guard let e164 = PhoneNumbers.e164(phone.value.stringValue, country: country) else { continue }
-                entries.append(AddressEntry(name: name.isEmpty ? PhoneNumbers.display(e164) : name,
-                                            identifier: e164,
-                                            avatar: contact.thumbnailImageData))
-            }
-        }
-        return entries
-    }
-
     @MainActor
     static func find(service: MessagingService) async -> Outcome {
         let store = CNContactStore()
@@ -245,30 +217,41 @@ enum ContactFinder {
         }
 
         // Enumeration is synchronous and slow, so do it off the main thread.
-        let entries = await Task.detached(priority: .userInitiated) { readAddressBook() }.value
+        let contacts = await Task.detached(priority: .userInitiated) { AddressBookContact.readAll() }.value
 
-        // Deduplicate (keep the first contact name seen for an email or number).
-        var seen = Set<String>()
-        let deduped = entries.filter { seen.insert($0.identifier).inserted }
+        // Every email and number, each with the first contact that has it.
+        var contactFor: [String: AddressBookContact] = [:]
+        for contact in contacts {
+            for identifier in contact.emails + contact.phones where contactFor[identifier] == nil {
+                contactFor[identifier] = contact
+            }
+        }
 
         // One blinded pass: the relay never sees plaintext emails or numbers, and contacts
         // who aren't on Relay reveal nothing.
         let existingAccountIds = Set(service.conversations.map { $0.peerAccount })
-        let entryByEmail = Dictionary(deduped.map { ($0.identifier, $0) }, uniquingKeysWith: { a, _ in a })
         let discovered: [(email: String, accountId: String, username: String)]
         do {
-            discovered = try await service.discoverContacts(emails: deduped.map { $0.identifier })
+            discovered = try await service.discoverContacts(emails: Array(contactFor.keys))
         } catch {
             // A 503 or network failure is not an empty result; offer a retry.
             return .failed(FriendlyError.message(for: error))
         }
-        var found = discovered.map { match in
-            let entry = entryByEmail[match.email]
+        // Remember which contact each account is, for names, photos and calls.
+        service.saveContactLinks(AddressBookContact.links(
+            for: contacts,
+            matchedIdentifiers: Dictionary(discovered.map { ($0.email, $0.accountId) }, uniquingKeysWith: { a, _ in a })
+        ))
+        var seenAccounts = Set<String>()
+        let uniqueMatches = discovered.filter { seenAccounts.insert($0.accountId).inserted }
+        var found = uniqueMatches.map { match in
+            let contact = contactFor[match.email]
+            let name = contact.map { $0.name.isEmpty ? PhoneNumbers.display(match.email) : $0.name }
             return ContactMatch(
                 id: match.accountId,
-                contactName: entry?.name ?? match.username,
+                contactName: name ?? match.username,
                 username: match.username,
-                avatarData: entry?.avatar,
+                avatarData: contact?.thumbnail,
                 hasConversation: existingAccountIds.contains(match.accountId)
             )
         }
