@@ -431,7 +431,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/keys", s.auth(s.handleSetKeys))
 	mux.HandleFunc("GET /v1/keys/count", s.auth(s.handleKeyCount))
 	mux.HandleFunc("GET /v1/keys/{account}", s.auth(s.handleGetKeys))
-	mux.HandleFunc("GET /v1/keys/{account}/sealed", s.handleGetKeysSealed)          // unauthenticated by design (access-key capability)
+	mux.HandleFunc("GET /v1/keys/{account}/sealed", s.handleGetKeysSealed) // unauthenticated by design (access-key capability)
+	mux.HandleFunc("PUT /v1/keys/envelope", s.auth(s.handleSetEnvelopeKey))
+	mux.HandleFunc("GET /v1/keys/{account}/envelope", s.handleGetEnvelopeKeys)      // unauthenticated by design (access-key capability)
 	mux.HandleFunc("GET /v1/usernames/{name}/available", s.handleUsernameAvailable) // unauthenticated, per-IP limited
 	mux.HandleFunc("PUT /v1/accounts/me/username", s.auth(s.handleUpdateUsername))
 	mux.HandleFunc("POST /v1/accounts/password-reset", s.handlePasswordReset) // unauthenticated; proof = fresh Supabase recovery session
@@ -3154,6 +3156,7 @@ var accountStorageLimiter = newSlidingWindowLimiter(120, time.Hour)
 
 // sealedKeyFetchIPLimiter bounds anonymous key fetches per source IP.
 var sealedKeyFetchIPLimiter = newSlidingWindowLimiter(300, time.Hour)
+var envelopeKeyFetchIPLimiter = newSlidingWindowLimiter(300, time.Hour)
 var sealedSendMailboxLimiter = newSlidingWindowLimiter(120, time.Minute)
 
 // directoryLimiter bounds discovery requests (OPRF and bucket fetch) per

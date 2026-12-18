@@ -591,6 +591,17 @@ CREATE TABLE IF NOT EXISTS group_invites (
     PRIMARY KEY (account_id, device_id),
     FOREIGN KEY (account_id, device_id) REFERENCES devices (account_id, device_id) ON DELETE CASCADE
 )`,
+		// Post-quantum envelope keys (store/envelope_keys.go): one per
+		// device, gone with it.
+		`CREATE TABLE IF NOT EXISTS envelope_keys (
+    account_id TEXT    NOT NULL,
+    device_id  INTEGER NOT NULL,
+    key_id     BIGINT  NOT NULL,
+    public_key BYTEA   NOT NULL,
+    signature  BYTEA   NOT NULL,
+    PRIMARY KEY (account_id, device_id),
+    FOREIGN KEY (account_id, device_id) REFERENCES devices (account_id, device_id) ON DELETE CASCADE
+)`,
 		// Demo accounts (App Review) were made from the owner's email
 		// accounts; they keep no email, so nothing can show or use it.
 		`DELETE FROM directory WHERE kind = 1 AND account_id IN (SELECT id FROM accounts WHERE is_demo)`,

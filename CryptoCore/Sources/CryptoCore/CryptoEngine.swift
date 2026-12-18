@@ -66,6 +66,13 @@ public final class CryptoEngine {
         return (try? pair.identityKey.publicKey.verifySignature(message: message, signature: signature)) == true
     }
 
+    /// Verifies a signature made with `peer`'s identity key, using the key we
+    /// hold for that address (false when we hold none).
+    public func verifyPeerIdentitySignature(_ signature: Data, message: Data, from peer: ProtocolAddress) -> Bool {
+        guard let identity = try? store.identity(for: peer, context: context) else { return false }
+        return (try? identity.publicKey.verifySignature(message: message, signature: signature)) == true
+    }
+
     /// The serialized public identity key. The private half never leaves the store.
     public func identityKey() throws -> Data {
         try store.identityKeyPair(context: context).identityKey.serialize()

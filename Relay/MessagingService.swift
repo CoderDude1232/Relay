@@ -813,6 +813,7 @@ final class MessagingService {
                     } catch {
                         log.warning("prekey replenishment failed: \(PrivacyRedactor.error(error))")
                     }
+                    await publishEnvelopeKeyIfNeeded()
                     await ensureNoteToSelf()
                     ensureRelayAccount()
                 case .envelope(let envelope):
@@ -3537,8 +3538,11 @@ final class MessagingService {
         var failed = skipped
         for (route, blob) in zip(routes, blobs) where !failed.contains(route.member) {
             do {
+                let wrapped = try await addEnvelopeLayer(
+                    blob, account: route.member, deviceId: route.address.deviceId, accessKey: route.accessKey
+                )
                 _ = try await api.sendSealed(
-                    mailboxId: route.mailbox, type: .message, content: blob,
+                    mailboxId: route.mailbox, type: .message, content: wrapped,
                     accessKey: route.accessKey, ephemeral: false, clientTimestamp: timestamp
                 )
             } catch {
@@ -4433,7 +4437,16 @@ final class MessagingService {
             if !(try engine.hasSession(with: address)) {
                 try await refreshSessions(withPeer: account)
             }
-            let sealed = try engine.sealedEncrypt(plaintext, for: address, senderCertificate: certificate)
+            let sealed: Data
+            do {
+                sealed = try await addEnvelopeLayer(
+                    try engine.sealedEncrypt(plaintext, for: address, senderCertificate: certificate),
+                    account: account, deviceId: device.id, accessKey: accessKey
+                )
+            } catch is EnvelopeKeyMissing {
+                failed.append(device)
+                continue
+            }
             do {
                 _ = try await api.sendSealed(
                     mailboxId: mailboxId,
@@ -5928,6 +5941,108 @@ final class MessagingService {
     }
 
     // MARK: - Peer device bookkeeping
+
+    // MARK: Post-quantum envelope layer
+
+    /// A peer device that has published an envelope key before has none now
+    /// (or only one with a bad signature): never fall back to the bare sealed
+    /// message, or the relay could strip keys to undo the layer.
+    nonisolated struct EnvelopeKeyMissing: Error {}
+
+    private struct PeerEnvelopeKeys: Codable {
+        struct Key: Codable { let keyId: UInt32; let publicKey: Data }
+        var fetchedAt: Date
+        var keys: [UInt32: Key]
+        /// Devices that have had a valid key; they must always get the layer.
+        var required: Set<UInt32>
+    }
+
+    /// Envelope keys are refetched after this long, so a peer's rotation
+    /// reaches us well within the 30 days their replaced key stays usable.
+    private static let envelopeKeysMaxAge: TimeInterval = 3 * 24 * 3600
+    /// A device without a key (an older build) is looked up again after this.
+    private static let envelopeKeysMissingRetry: TimeInterval = 3600
+    /// When a fetch last failed, per account; fetches pause for ten minutes.
+    private var envelopeKeyFetchFailedAt: [String: Date] = [:]
+
+    /// Wraps a sealed-sender message for one peer device in the post-quantum
+    /// envelope layer, when that device has published a key.
+    private func addEnvelopeLayer(_ sealed: Data, account: String, deviceId: UInt32, accessKey: Data) async throws -> Data {
+        var cache = peerEnvelopeKeys(account)
+        let age = cache.map { Date().timeIntervalSince($0.fetchedAt) } ?? .infinity
+        if age > Self.envelopeKeysMaxAge || (cache?.keys[deviceId] == nil && age > Self.envelopeKeysMissingRetry) {
+            cache = await refreshPeerEnvelopeKeys(account, accessKey: accessKey) ?? cache
+        }
+        if let key = cache?.keys[deviceId] {
+            return try PQEnvelope.seal(sealed, toPublicKey: key.publicKey, keyId: key.keyId)
+        }
+        if cache?.required.contains(deviceId) == true {
+            // Look once more right away before giving up on this device.
+            if age <= Self.envelopeKeysMissingRetry, let fresh = await refreshPeerEnvelopeKeys(account, accessKey: accessKey),
+               let key = fresh.keys[deviceId] {
+                return try PQEnvelope.seal(sealed, toPublicKey: key.publicKey, keyId: key.keyId)
+            }
+            log.warning("peer device lost its envelope key; not sending without the layer")
+            throw EnvelopeKeyMissing()
+        }
+        return sealed
+    }
+
+    private func peerEnvelopeKeys(_ account: String) -> PeerEnvelopeKeys? {
+        guard let data = (try? storage.database.query(
+            "SELECT value FROM kv WHERE key = ?", [.text("peer-envkeys:\(account)")]
+        ).first?.first?.data) ?? nil else { return nil }
+        return try? JSONDecoder().decode(PeerEnvelopeKeys.self, from: data)
+    }
+
+    /// Fetches and checks a peer's envelope keys; nil if the fetch failed.
+    /// Only keys signed by the identity key we hold for the peer are kept.
+    private func refreshPeerEnvelopeKeys(_ account: String, accessKey: Data) async -> PeerEnvelopeKeys? {
+        if let failedAt = envelopeKeyFetchFailedAt[account], Date().timeIntervalSince(failedAt) < 600 { return nil }
+        let fetched: [RelayAPIClient.EnvelopeKey]
+        do {
+            fetched = try await api.fetchEnvelopeKeys(account: account, accessKey: accessKey)
+            envelopeKeyFetchFailedAt[account] = nil
+        } catch {
+            envelopeKeyFetchFailedAt[account] = Date()
+            log.info("envelope key fetch failed: \(PrivacyRedactor.error(error))")
+            return nil
+        }
+        var entry = PeerEnvelopeKeys(fetchedAt: Date(), keys: [:], required: peerEnvelopeKeys(account)?.required ?? [])
+        for key in fetched {
+            guard let address = try? ProtocolAddress(name: account, deviceId: key.deviceId),
+                  key.publicKey.count == PQEnvelope.publicKeyLength,
+                  engine.verifyPeerIdentitySignature(
+                    key.signature, message: PQEnvelope.signedMessage(keyId: key.keyId, publicKey: key.publicKey),
+                    from: address) else {
+                log.warning("envelope key with a bad signature ignored")
+                continue
+            }
+            entry.keys[key.deviceId] = .init(keyId: key.keyId, publicKey: key.publicKey)
+            entry.required.insert(key.deviceId)
+        }
+        if let data = try? JSONEncoder().encode(entry) {
+            try? storage.database.run("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
+                                      [.text("peer-envkeys:\(account)"), .blob(data)])
+        }
+        return entry
+    }
+
+    /// Makes (or rotates) this device's envelope key and publishes it when the
+    /// relay doesn't have it yet. Run each time the socket connects.
+    private func publishEnvelopeKeyIfNeeded() async {
+        do {
+            let keys = EnvelopeKeys(storage: storage)
+            let current = try keys.current()
+            guard current.needsUpload else { return }
+            let signature = try engine.signWithIdentity(
+                PQEnvelope.signedMessage(keyId: current.keyId, publicKey: current.publicKey))
+            try await api.uploadEnvelopeKey(keyId: current.keyId, publicKey: current.publicKey, signature: signature)
+            try keys.markPublished(current.keyId)
+        } catch {
+            log.warning("envelope key publish failed: \(PrivacyRedactor.error(error))")
+        }
+    }
 
     private struct PeerDevice: Codable {
         let id: UInt32

@@ -466,8 +466,11 @@ public struct EnvelopeProcessor: @unchecked Sendable {
             let oldestPlausibleMs = nowMs - Self.maxQueueAgeMs
             let claimedMs = envelope.serverTimestamp > 0 ? envelope.serverTimestamp : nowMs
             let validationTime = UInt64(min(max(claimedMs, oldestPlausibleMs), nowMs))
+            // Newer senders add a post-quantum layer (PQEnvelope) around the
+            // sealed message; older ones send it bare.
+            let sealed = try EnvelopeKeys(storage: storage).unwrap(envelope.message.data)
             let result = try engine.sealedDecrypt(
-                envelope.message.data,
+                sealed,
                 trustRoot: trustRoot,
                 timestampMs: validationTime
             )

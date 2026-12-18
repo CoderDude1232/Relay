@@ -1067,6 +1067,51 @@ public struct RelayAPIClient: Sendable {
         return try JSONDecoder().decode(Response.self, from: data).devices.map { try $0.model() }
     }
 
+    // MARK: - Envelope keys
+
+    /// A device's post-quantum envelope key (CryptoCore.PQEnvelope), signed by
+    /// the account identity key over `PQEnvelope.signedMessage`.
+    public struct EnvelopeKey: Sendable, Codable, Equatable {
+        public let deviceId: UInt32
+        public let keyId: UInt32
+        public let publicKey: Data
+        public let signature: Data
+
+        public init(deviceId: UInt32, keyId: UInt32, publicKey: Data, signature: Data) {
+            self.deviceId = deviceId
+            self.keyId = keyId
+            self.publicKey = publicKey
+            self.signature = signature
+        }
+    }
+
+    /// Publishes this device's envelope key, replacing the previous one.
+    public func uploadEnvelopeKey(keyId: UInt32, publicKey: Data, signature: Data) async throws {
+        struct Req: Encodable { let keyId: UInt32; let publicKey: String; let signature: String }
+        try await requestExpectingNoContent(
+            "PUT", "v1/keys/envelope",
+            body: Req(keyId: keyId, publicKey: publicKey.base64EncodedString(),
+                      signature: signature.base64EncodedString())
+        )
+    }
+
+    /// The envelope keys of an account's devices, fetched anonymously with its
+    /// access key like `fetchPreKeyBundlesSealed` (no prekeys are used up).
+    /// Devices on older builds have none and are left out.
+    public func fetchEnvelopeKeys(account: String, accessKey: Data) async throws -> [EnvelopeKey] {
+        struct Item: Decodable { let deviceId: UInt32; let keyId: UInt32; let publicKey: String; let signature: String }
+        struct Response: Decodable { let devices: [Item] }
+        var request = makeRequest("GET", "v1/keys/\(account)/envelope")
+        request.setValue(accessKey.base64EncodedString(), forHTTPHeaderField: "Relay-Access-Key")
+        let (data, _) = try await sendWithToken(request)
+        return try JSONDecoder().decode(Response.self, from: data).devices.map {
+            guard let key = Data(base64Encoded: $0.publicKey), let sig = Data(base64Encoded: $0.signature) else {
+                throw RelayAPIError.malformedResponse
+            }
+            return EnvelopeKey(deviceId: $0.deviceId, keyId: $0.keyId, publicKey: key, signature: sig)
+        }
+    }
+
     // MARK: - Group invites
 
     /// Uploads an encrypted group-invite blob and returns the token and expiry.

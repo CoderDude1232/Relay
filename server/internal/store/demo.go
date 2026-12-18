@@ -15,11 +15,12 @@ import (
 // other demo accounts, their credentials are locked, and deleting one resets it
 // instead (see the API's demo checks).
 //
-// The unauthenticated sealed paths (sealed send, call ring, sealed key fetch)
-// can't tell who is asking; they only check the target's access key, which the
-// island never hands across. So that a key learned before an account became a
-// demo account stops working, marking it demo, a review sign-in and a reset
-// all clear its access key (the signed-in device uploads its own).
+// The unauthenticated sealed paths (sealed send, call ring, sealed key and
+// envelope key fetches) can't tell who is asking; they only check the target's
+// access key, which the island never hands across. So that a key learned before
+// an account became a demo account stops working, marking it demo, a review
+// sign-in and a reset all clear its access key (the signed-in device uploads
+// its own).
 
 // clearAccessKeySQL drops the account's access key (callers reindex the directory).
 const clearAccessKeySQL = `UPDATE accounts SET access_key = NULL WHERE id = $1`
