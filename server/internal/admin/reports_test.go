@@ -72,7 +72,7 @@ func TestReportListShowsNoContent(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("/reports = %d", resp.StatusCode)
 	}
-	if !strings.Contains(body, "@troll 5b1f0a9e") || !strings.Contains(body, "harassment") {
+	if !strings.Contains(body, "@troll 5b1f0a9e") || !strings.Contains(body, "Harassment") {
 		t.Fatal("the queue doesn't name the report")
 	}
 	if strings.Contains(body, "secret message") || strings.Contains(body, "keeps saying") {

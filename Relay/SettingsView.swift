@@ -951,6 +951,7 @@ struct PrivacySettingsView: View {
     @AppStorage(PrivacyPreferences.spotlightIndexingKey) private var spotlightIndexing = false
     @AppStorage(PrivacyPreferences.shareSuggestionsKey) private var shareSuggestions = false
     @AppStorage(ScamCheck.enabledKey) private var scamWarnings = true
+    @AppStorage(SafetyCheck.enabledKey) private var safetyNotices = true
     @State private var methods: SignInMethods?
     @State private var emailDiscoverable = UserDefaults.standard.bool(forKey: MessagingService.emailDiscoverableKey)
     @State private var phoneDiscoverable: Bool?
@@ -1026,6 +1027,9 @@ struct PrivacySettingsView: View {
                 SettingsToggleRow(systemName: "exclamationmark.shield", color: .red, title: "Scam Warnings",
                                   info: "Relay checks incoming messages with links, money or code requests on your iPhone (with Apple Intelligence where available) and warns you if one looks like a scam. Nothing is sent anywhere, and nobody is reported unless you choose to.",
                                   isOn: $scamWarnings)
+                SettingsToggleRow(systemName: "heart.text.square", color: .teal, title: "Safety Notices",
+                                  info: "When a message mentions self-harm, the abuse of a child, pressure for intimate images or a threat, Relay offers help or a way to report under it. It reads only the text, never images, on your iPhone. Nothing is sent anywhere, and nobody is reported unless you choose to.",
+                                  isOn: $safetyNotices)
                 SettingsToggleRow(systemName: "link", color: .teal, title: "Generate Link Previews",
                                   info: "Shows a preview of links you type. To make it, your iPhone visits the website (or YouTube for videos), which sees your IP address, even if you don't send the link. Relay never sees the link. Links you receive never load a preview, and previews are off while a proxy or backup connection is in use.",
                                   isOn: $linkPreviews)

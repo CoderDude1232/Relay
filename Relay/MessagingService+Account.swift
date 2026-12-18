@@ -116,10 +116,12 @@ extension MessagingService {
         accountId: String,
         reason: ReportReason,
         details: String?,
-        includeRecentMessages: Bool
+        includeRecentMessages: Bool,
+        anonymous: Bool = false
     ) async throws {
         let messages = includeRecentMessages ? recentIncomingMessageTexts(from: accountId) : []
-        try await apiClient.reportAccount(accountId, reason: reason, details: details, messages: messages)
+        try await apiClient.reportAccount(accountId, reason: reason, details: details, messages: messages,
+                                          anonymous: anonymous)
     }
 
     /// Text of the newest incoming messages from `account` in the 1:1

@@ -229,3 +229,33 @@ func TestReports(t *testing.T) {
 	}
 	post(bob, map[string]any{"reportedAccount": carol.accountID, "reason": "spam"}, http.StatusTooManyRequests)
 }
+
+// An anonymous report is stored without its reporter, and the new reasons
+// from the app's safety cards are accepted.
+func TestAnonymousReport(t *testing.T) {
+	env := newTestEnv(t)
+	dana := env.registerAs(uniqueUsername("anon-dana"), "password-dana")
+	eve := env.registerAs(uniqueUsername("anon-eve"), "password-eve")
+	env.doJSON("POST", "/v1/reports", dana.authUser(), dana.password, map[string]any{
+		"reportedAccount": eve.accountID, "reason": "child_safety", "anonymous": true,
+		"messages": []string{"forwarded"},
+	}, http.StatusNoContent, nil)
+	env.doJSON("POST", "/v1/reports", dana.authUser(), dana.password, map[string]any{
+		"reportedAccount": eve.accountID, "reason": "violence",
+	}, http.StatusNoContent, nil)
+	reports, err := env.api.store.ReportsAgainst(eve.accountID)
+	if err != nil || len(reports) != 2 {
+		t.Fatalf("reports = %+v, %v", reports, err)
+	}
+	if reports[0].ReporterAccount != "" || reports[0].Reason != "child_safety" {
+		t.Fatalf("anonymous report kept its reporter: %+v", reports[0])
+	}
+	if reports[1].ReporterAccount != dana.accountID {
+		t.Fatalf("named report lost its reporter: %+v", reports[1])
+	}
+	// Deleting the reporter's account leaves the anonymous one: nothing links it.
+	env.doJSON("DELETE", "/v1/accounts/me", dana.authUser(), dana.password, nil, http.StatusNoContent, nil)
+	if reports, _ := env.api.store.ReportsAgainst(eve.accountID); len(reports) != 1 || reports[0].ReporterAccount != "" {
+		t.Fatalf("after the reporter left: %+v", reports)
+	}
+}

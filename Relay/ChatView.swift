@@ -3067,6 +3067,7 @@ private struct MessageRow: View {
     @State private var choosingReminder = false
     @State private var reminderResult: String?
     @State private var scamKind: ScamKind?
+    @State private var safetyKind: SafetyKind?
     /// Earlier versions of an edited message, oldest first, while shown
     /// above the current text. Kept here, outside the hosted bubble, so the
     /// row resizes when they appear.
@@ -3174,7 +3175,29 @@ private struct MessageRow: View {
                 .frame(maxWidth: Self.maxBubbleWidth + 76, alignment: .leading)
                 .transition(.opacity)
             }
+            if let safetyKind, !message.isDeleted, !isSelectionMode {
+                SafetyNoticeView(kind: safetyKind, message: message, service: service,
+                                 senderAccount: message.isOutgoing ? nil : rowSenderAccount,
+                                 senderName: rowAvatarName) {
+                    withAnimation { self.safetyKind = nil }
+                }
+                .padding(.leading, message.isOutgoing ? 40 : 36)
+                .padding(.trailing, message.isOutgoing ? 4 : 40)
+                .frame(maxWidth: Self.maxBubbleWidth + 76, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: message.isOutgoing ? .trailing : .leading)
+                .transition(.opacity)
+            }
         }
+            // Safety notices (SafetyCheck.swift): incoming messages, and the
+            // user's own for self-harm only. On the device, once per message.
+            .task(id: message.id) {
+                guard !message.isDeleted, !message.id.hasPrefix(MessagingService.importedIdPrefix) else { return }
+                if let known = service.safetyNotice(for: message.id) {
+                    safetyKind = known
+                } else if let found = await service.checkSafety(message, in: conversationId) {
+                    withAnimation { safetyKind = found }
+                }
+            }
             // Checked once per incoming message, on the device (ScamCheck.swift).
             .task(id: message.id) {
                 // Imported history was already read in another app.

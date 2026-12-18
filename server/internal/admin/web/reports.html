@@ -23,7 +23,7 @@
       <thead><tr><th>Reason</th><th>Reported</th><th class="num">30 days</th><th>Reporter</th><th>Includes</th><th>Status</th><th>When</th></tr></thead>
       <tbody>
       {{range .Reports}}<tr>
-        <td><a href="/reports/{{.ID}}"><strong>{{.Reason}}</strong></a></td>
+        <td><a href="/reports/{{.ID}}"><strong>{{reason .Reason}}</strong></a>{{if eq .Reason "child_safety"}} <span class="pill bad">Priority</span>{{end}}</td>
         <td><code>{{account .ReportedUsername .ReportedAccount}}</code>
           {{if .ReportedDeleted}} <span class="pill">Deleted</span>{{else if .ReportedBanPendingAt}} <span class="pill bad">Being banned</span>{{else if .ReportedSuspendedAt}} <span class="pill warn">Suspended</span>{{end}}</td>
         <td class="num{{if ge .Reported30d 3}} warn{{end}}">{{.Reported30d}}</td>

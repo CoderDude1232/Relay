@@ -425,9 +425,13 @@ struct ReportContactSheet: View {
     let displayName: String
     /// Pushed onto an existing stack rather than shown as a sheet.
     var embedded = false
+    /// Preselected by a safety card under a message.
+    var initialReason: ReportReason = .spam
 
     @Environment(\.dismiss) private var dismiss
     @State private var reason: ReportReason = .spam
+    @State private var anonymous = false
+    @State private var reasonSet = false
     @State private var details = ""
     @State private var includeMessages = false
     @State private var alsoBlock = true
@@ -464,6 +468,12 @@ struct ReportContactSheet: View {
                 }
 
                 Section {
+                    Toggle("Report Anonymously", isOn: $anonymous)
+                } footer: {
+                    Text("Relay stores the report without your name, so the Relay team can't see who sent it.")
+                }
+
+                Section {
                     Toggle("Include last \(MessagingService.reportMessageLimit) messages", isOn: $includeMessages)
                 } footer: {
                     Text("Relay is end-to-end encrypted, so we can't see your chats. If you turn this on, the text of the last \(MessagingService.reportMessageLimit) messages \(displayName) sent you is shared with the Relay team for review. Nothing else is shared.")
@@ -496,6 +506,12 @@ struct ReportContactSheet: View {
                     }
                 }
             }
+            .onAppear {
+                guard !reasonSet else { return }
+                reasonSet = true
+                reason = initialReason
+                if initialReason == .childSafety || initialReason == .violence { includeMessages = true }
+            }
             .alert("Report Sent", isPresented: $sent) {
                 Button("OK") { dismiss() }
             } message: {
@@ -515,7 +531,8 @@ struct ReportContactSheet: View {
                     accountId: account,
                     reason: reason,
                     details: details,
-                    includeRecentMessages: includeMessages
+                    includeRecentMessages: includeMessages,
+                    anonymous: anonymous
                 )
                 if shouldBlock { service.blockAccount(account) }
                 sent = true

@@ -980,13 +980,15 @@ public struct RelayAPIClient: Sendable {
         _ accountId: String,
         reason: ReportReason,
         details: String? = nil,
-        messages: [String] = []
+        messages: [String] = [],
+        anonymous: Bool = false
     ) async throws {
         struct ReportRequest: Encodable {
             let reportedAccount: String
             let reason: String
             let details: String?
             let messages: [String]?
+            let anonymous: Bool?
         }
         let trimmed = details?.trimmingCharacters(in: .whitespacesAndNewlines)
         try await requestExpectingNoContent(
@@ -995,7 +997,8 @@ public struct RelayAPIClient: Sendable {
                 reportedAccount: accountId,
                 reason: reason.rawValue,
                 details: (trimmed?.isEmpty ?? true) ? nil : trimmed,
-                messages: messages.isEmpty ? nil : messages
+                messages: messages.isEmpty ? nil : messages,
+                anonymous: anonymous ? true : nil
             )
         )
     }
@@ -2031,6 +2034,8 @@ public enum ReportReason: String, CaseIterable, Sendable, Identifiable {
     case harassment
     case inappropriate
     case impersonation
+    case childSafety = "child_safety"
+    case violence
     case other
 
     public var id: String { rawValue }
@@ -2041,6 +2046,8 @@ public enum ReportReason: String, CaseIterable, Sendable, Identifiable {
         case .harassment: "Harassment"
         case .inappropriate: "Inappropriate content"
         case .impersonation: "Impersonation"
+        case .childSafety: "Child safety"
+        case .violence: "Threats of violence"
         case .other: "Other"
         }
     }

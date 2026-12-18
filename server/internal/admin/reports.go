@@ -215,6 +215,9 @@ func accountLabel(username, id string) string {
 	if len(short) > 8 {
 		short = short[:8]
 	}
+	if id == "" {
+		return "anonymous"
+	}
 	if username == "" {
 		return "deleted account " + short
 	}

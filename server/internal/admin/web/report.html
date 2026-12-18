@@ -9,7 +9,8 @@
   <div class="page-head">
     <div>
       <div class="crumbs"><a href="/reports">Reports</a> / report</div>
-      <h1>{{.Reason}} {{template "pill" .Status}}</h1>
+      <h1>{{reason .Reason}} {{template "pill" .Status}}</h1>
+      {{if eq .Reason "child_safety"}}<div class="notice bad">Child safety report. Don't download or keep any material. If it describes a child in danger or abuse material, report it to the police or the national hotline as well as acting on the account here.</div>{{end}}
       <p class="muted small">Filed {{time .CreatedAt}} by <code>{{account .ReporterUsername .ReporterAccount}}</code></p>
     </div>
     <form method="post" action="/reports/{{.ID}}/status" class="row">

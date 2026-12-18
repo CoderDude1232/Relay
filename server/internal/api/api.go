@@ -2823,6 +2823,9 @@ var validReportReasons = map[string]bool{
 	"inappropriate": true,
 	"impersonation": true,
 	"other":         true,
+	// Offered by the app's on-device safety cards.
+	"child_safety": true,
+	"violence":     true,
 }
 
 // handleCreateReport stores an abuse report filed by the authenticated account
@@ -2834,13 +2837,16 @@ func (s *Server) handleCreateReport(w http.ResponseWriter, r *http.Request, dev 
 		Reason          string   `json:"reason"`
 		Details         string   `json:"details"`
 		Messages        []string `json:"messages"`
+		// Anonymous: stored without the reporter, so the Relay team can't
+		// see who sent it. The daily cap still counts it, in memory only.
+		Anonymous bool `json:"anonymous"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.ReportedAccount == "" {
 		httpError(w, http.StatusBadRequest, "reportedAccount and reason required")
 		return
 	}
 	if !validReportReasons[req.Reason] {
-		httpError(w, http.StatusBadRequest, "reason must be one of spam, harassment, inappropriate, impersonation, other")
+		httpError(w, http.StatusBadRequest, "reason must be one of spam, harassment, inappropriate, impersonation, other, child_safety, violence")
 		return
 	}
 	if utf8.RuneCountInString(req.Details) > maxReportDetailsChars {
@@ -2883,7 +2889,11 @@ func (s *Server) handleCreateReport(w http.ResponseWriter, r *http.Request, dev 
 		internalError(w, err)
 		return
 	}
-	if _, err := s.store.CreateReport(dev.AccountID, req.ReportedAccount, req.Reason, req.Details, string(msgs)); err != nil {
+	reporter := dev.AccountID
+	if req.Anonymous {
+		reporter = ""
+	}
+	if _, err := s.store.CreateReport(reporter, req.ReportedAccount, req.Reason, req.Details, string(msgs)); err != nil {
 		internalError(w, err)
 		return
 	}

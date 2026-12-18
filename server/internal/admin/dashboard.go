@@ -17,6 +17,20 @@ var templateFuncs = template.FuncMap{
 	"mul":      func(a, b float64) float64 { return a * b },
 	"duration": formatDuration,
 	"account":  accountLabel,
+	"reason":   reasonLabel,
+}
+
+var reasonLabels = map[string]string{
+	"spam": "Spam", "harassment": "Harassment", "inappropriate": "Inappropriate content",
+	"impersonation": "Impersonation", "other": "Other",
+	"child_safety": "Child safety", "violence": "Threat of violence",
+}
+
+func reasonLabel(r string) string {
+	if l, ok := reasonLabels[r]; ok {
+		return l
+	}
+	return r
 }
 
 func formatBytes(n int64) string {
