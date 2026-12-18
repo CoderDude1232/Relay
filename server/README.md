@@ -1208,7 +1208,9 @@ period). Flags: `-supporter-key`, `-supporter-allow-sandbox`.
 
 Design: `docs/ADMIN_PANEL.md`. A separate binary, run as its own user, that
 listens on `127.0.0.1:8090` and is reached only through a Cloudflare Tunnel to
-`admin.relaymsg.app` behind Cloudflare Access. Stage 1 is read-only.
+`admin.relaymsg.app` behind Cloudflare Access. Stage 1 is a read-only health
+page; stage 2 adds the abuse-report queue, whose only write is a report's
+status.
 
 - **Sign-in.** Every request needs a valid Cloudflare Access JWT
   (`Cf-Access-Jwt-Assertion`: RS256, the team's issuer, the application's
@@ -1225,14 +1227,28 @@ listens on `127.0.0.1:8090` and is reached only through a Cloudflare Tunnel to
   <label>` over SSH, which prints a one-time link valid for 10 minutes. The
   token rides in the URL fragment, so it never reaches a log.
 - **Audit log** (`admin_audit`): sign-ins, failures, lockouts, sign-outs,
-  enrolment links, enrolments and panel starts. Each row's SHA-256 covers the
+  enrolment links, enrolments, panel starts, every opening of a report's
+  content (`report_viewed`) and every status change (`report_status`, e.g.
+  `open → reviewed`). Each row's SHA-256 covers the
   row and the previous row's hash (`relayadmin verify-audit` checks the
   chain). Sign-in is refused, and the panel won't start, if the log can't be
-  written. Not swept.
+  written, and a report's content isn't shown, nor its status changed, unless
+  the entry was written first. Not swept.
+- **Reports** (`/reports`): the queue by status (`open`, `reviewed`,
+  `dismissed`, all), newest first, up to 200: reason, time, both accounts as
+  username + first 8 characters of the id ("deleted account" once gone), the
+  reported account's report count over 30 days, and how many messages and
+  whether a note were included, never the text. `POST /reports/{id}/content`
+  (CSRF) shows the note and forwarded messages; `POST /reports/{id}/status`
+  (CSRF) sets the status. `reports.status` (`open` by default, CHECK-limited
+  to the three values) is the only column the panel can write.
 - **Data.** relayadmin connects as the `relayadmin` Postgres role
   (`deploy/relayadmin.sql`): `SELECT` on the views `admin_totals` (counts of
-  accounts, devices, queued envelopes, reports; oldest queued time; database
-  size) and `admin_signups_by_day` (new accounts per day, 30 days), plus its
+  accounts, devices, queued envelopes, reports and open reports; oldest
+  queued time; database size), `admin_signups_by_day` (new accounts per day,
+  30 days), `admin_reports` (the queue: no text) and `admin_report_content`
+  (a report's details and messages); `SELECT (id, status)` and `UPDATE
+  (status)` on `reports`; plus its
   own tables `admin_audit` (insert/select), `admin_passkeys` and
   `admin_enroll_tokens`. relayd creates these at startup and never uses
   them. Live numbers come from relayd's `-admin-socket`: `GET /status` →

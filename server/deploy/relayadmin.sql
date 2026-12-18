@@ -30,3 +30,9 @@ GRANT SELECT, INSERT, UPDATE ON admin_passkeys TO relayadmin;
 
 -- DELETE spends an enrolment link.
 GRANT SELECT, INSERT, DELETE ON admin_enroll_tokens TO relayadmin;
+
+-- Stage 2: the report queue. Read through the two views; the only write is
+-- a report's status (column grants; the CHECK constraint limits the values).
+GRANT SELECT ON admin_reports, admin_report_content TO relayadmin;
+GRANT SELECT (id, status), UPDATE (status) ON reports TO relayadmin;
+

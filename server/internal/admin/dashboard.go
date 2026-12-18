@@ -16,6 +16,7 @@ var templateFuncs = template.FuncMap{
 	"time":     func(ms int64) string { return time.UnixMilli(ms).UTC().Format("2006-01-02 15:04:05") + " UTC" },
 	"mul":      func(a, b float64) float64 { return a * b },
 	"duration": formatDuration,
+	"account":  accountLabel,
 }
 
 func formatBytes(n int64) string {
@@ -55,9 +56,7 @@ type signupDay struct {
 }
 
 type dashboardData struct {
-	Email     string
-	Passkey   string
-	CSRF      string
+	PageHeader
 	Now       time.Time
 	Relayd    *api.AdminStatus
 	RelaydErr bool
@@ -85,7 +84,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	now := s.now()
-	d := dashboardData{Email: sess.email, Passkey: sess.passkey, CSRF: sess.csrf, Now: now}
+	d := dashboardData{PageHeader: header(sess, "health"), Now: now}
 
 	if st, err := s.status.Status(ctx); err == nil {
 		d.Relayd = st

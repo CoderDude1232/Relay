@@ -18,9 +18,15 @@ type memStore struct {
 	passkeys  []Passkey
 	tokens    map[string]EnrollToken
 	failAudit bool
+	reports   []Report
+	content   map[string]ReportContent
+	// contentReads counts ReportContent calls.
+	contentReads int
 }
 
-func newMemStore() *memStore { return &memStore{tokens: map[string]EnrollToken{}} }
+func newMemStore() *memStore {
+	return &memStore{tokens: map[string]EnrollToken{}, content: map[string]ReportContent{}}
+}
 
 func (m *memStore) Audit(_ context.Context, actor, action, target, detail string) error {
 	m.mu.Lock()
@@ -157,3 +163,50 @@ func (headerIdentity) Email(r *http.Request) (string, error) {
 	}
 	return "", errNoAccess
 }
+
+func (m *memStore) Reports(_ context.Context, status string, limit int) ([]Report, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Report
+	for i := len(m.reports) - 1; i >= 0 && len(out) < limit; i-- {
+		if status == "" || m.reports[i].Status == status {
+			out = append(out, m.reports[i])
+		}
+	}
+	return out, nil
+}
+
+func (m *memStore) Report(_ context.Context, id string) (*Report, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.reports {
+		if r.ID == id {
+			return &r, nil
+		}
+	}
+	return nil, errNotFound
+}
+
+func (m *memStore) ReportContent(_ context.Context, id string) (*ReportContent, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.contentReads++
+	c, ok := m.content[id]
+	if !ok {
+		return nil, errNotFound
+	}
+	return &c, nil
+}
+
+func (m *memStore) SetReportStatus(_ context.Context, id, status string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.reports {
+		if m.reports[i].ID == id {
+			m.reports[i].Status = status
+			return nil
+		}
+	}
+	return errNotFound
+}
+

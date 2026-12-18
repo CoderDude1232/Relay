@@ -28,6 +28,8 @@ const (
 	ActionEnrolled     = "passkey_enrolled"
 	ActionEnrollFailed = "enroll_failed"
 	ActionPanelStarted = "panel_started"
+	ActionReportViewed = "report_viewed"
+	ActionReportStatus = "report_status"
 	auditHashSize      = sha256.Size
 )
 

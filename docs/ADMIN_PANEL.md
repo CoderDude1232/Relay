@@ -1,6 +1,6 @@
 # Admin panel: design
 
-Status: stage 1 built (not yet deployed). Nothing here changes the wire
+Status: stages 1 and 2 deployed 2026-12-18. Nothing here changes the wire
 format or the app until the stage that says so. Operational detail:
 `server/README.md`, "Admin panel".
 
@@ -106,7 +106,7 @@ Every sign-in, failed sign-in, report opened and action taken is written to
 
 Built one at a time, with a check-in after each (as with the app).
 
-### Stage 1: sign-in and health (read-only) — built
+### Stage 1: sign-in and health (read-only) — deployed
 
 The skeleton: tunnel, Access, JWT check, passkey sign-in, sessions, audit log.
 One page, refreshed every 30 seconds:
@@ -126,7 +126,7 @@ gains a read-only `GET /status` on a **Unix socket** (`-admin-socket`, mode
 0660, group `relayadmin`), never on its HTTP listener. The page also shows
 the newest 20 audit entries and whether the chain is intact.
 
-### Stage 2: abuse reports (read-only)
+### Stage 2: abuse reports (read-only) — deployed
 
 - A queue of reports, newest first: reason, when, and how many reports the
   reported account has had in 30 days. Accounts appear as their current
@@ -136,6 +136,11 @@ the newest 20 audit entries and whether the chain is intact.
   is audit-logged.
 - Marking a report reviewed or dismissed needs a new `status` column on
   `reports` (and a migration). The 180-day retention is unchanged.
+- As built: the list reads the `admin_reports` view, which has no text
+  columns; the content comes from `admin_report_content` only after the
+  view is written to the audit log. The panel's role can write
+  `reports.status` and nothing else in `reports`, and a CHECK constraint
+  limits it to `open`, `reviewed` and `dismissed`.
 
 ### Stage 3: actions
 
@@ -172,8 +177,9 @@ password) and grants:
 | everything else | nothing |
 
 The views run with relayd's rights, so the panel gets aggregates without
-`SELECT` on `accounts`. Stage 2 adds `SELECT` on `reports` and `UPDATE
-(status)`. Stage 3 actions go through relayd, so `relayadmin` never gets
+`SELECT` on `accounts`. Stage 2 adds `SELECT` on the `admin_reports` and
+`admin_report_content` views, and `SELECT (id, status)` / `UPDATE (status)`
+on `reports`. Stage 3 actions go through relayd, so `relayadmin` never gets
 write access to `accounts`.
 
 ## Deploying stage 1

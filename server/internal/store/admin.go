@@ -4,9 +4,21 @@ import "context"
 
 // Tables and views for relayadmin (cmd/relayadmin, docs/ADMIN_PANEL.md).
 // relayd itself never reads or writes them. relayadmin connects as its own
-// Postgres role, granted only these (server/deploy/relayadmin.sql): the
-// views run with relayd's rights and return counts, never account rows.
+// Postgres role, granted only these (server/deploy/relayadmin.sql). The
+// views run with relayd's rights: admin_totals and admin_signups_by_day
+// return counts; admin_reports and admin_report_content return abuse reports
+// and, for each, the usernames of the two accounts involved. No other
+// account data is reachable.
 var adminMigrations = []string{
+	// A report's place in the queue (stage 2). First, so admin_totals can
+	// count open reports. relayadmin may change status only (column grant).
+	`ALTER TABLE reports ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'open'`,
+	`DO $$ BEGIN
+    IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname = 'reports_status_check') THEN
+        ALTER TABLE reports ADD CONSTRAINT reports_status_check CHECK (status IN ('open', 'reviewed', 'dismissed'));
+    END IF;
+END $$`,
+	`CREATE INDEX IF NOT EXISTS idx_reports_status ON reports (status, created_at)`,
 	// Every sign-in, failure and action. Each row's hash covers the row and
 	// the previous hash, so an edited or removed row breaks the chain.
 	// relayadmin may only INSERT and SELECT.
@@ -45,13 +57,32 @@ var adminMigrations = []string{
     (SELECT count(*) FROM message_queue)                  AS queued,
     (SELECT coalesce(min(created_at), 0) FROM message_queue) AS oldest_queued_ms,
     (SELECT count(*) FROM reports)                        AS reports,
-    pg_database_size(current_database())                  AS database_bytes`,
+    pg_database_size(current_database())                  AS database_bytes,
+    (SELECT count(*) FROM reports WHERE status = 'open')  AS open_reports`,
 	// Account creation times are already rounded to the day.
 	`CREATE OR REPLACE VIEW admin_signups_by_day AS
     SELECT created_at / 86400000 AS day, count(*) AS accounts
       FROM accounts
      WHERE created_at >= (extract(epoch FROM now()) * 1000)::bigint - 30::bigint * 86400000
      GROUP BY 1`,
+	// The report queue: no report text or messages, only sizes. Usernames are the
+	// accounts' current ones ('' once an account is deleted).
+	`CREATE OR REPLACE VIEW admin_reports AS
+    SELECT r.id, r.reason, r.status, r.created_at,
+           r.reported_account, coalesce(a.username, '') AS reported_username,
+           r.reporter_account, coalesce(b.username, '') AS reporter_username,
+           (SELECT count(*) FROM reports x
+             WHERE x.reported_account = r.reported_account
+               AND x.created_at >= (extract(epoch FROM now()) * 1000)::bigint - 30::bigint * 86400000) AS reported_30d,
+           char_length(r.details) AS details_chars,
+           jsonb_array_length(r.messages::jsonb) AS message_count
+      FROM reports r
+      LEFT JOIN accounts a ON a.id = r.reported_account
+      LEFT JOIN accounts b ON b.id = r.reporter_account`,
+	// What the reporter wrote and chose to forward. The panel reads it only
+	// after an audit-logged click.
+	`CREATE OR REPLACE VIEW admin_report_content AS
+    SELECT id, details, messages FROM reports`,
 }
 
 func (s *Store) migrateAdmin(ctx context.Context) error {

@@ -29,6 +29,46 @@ type Store interface {
 
 	Totals(ctx context.Context) (Totals, error)
 	SignupsByDay(ctx context.Context) (map[int64]int64, error)
+
+	// Reports lists reports newest first; status "" means all of them.
+	Reports(ctx context.Context, status string, limit int) ([]Report, error)
+	Report(ctx context.Context, id string) (*Report, error)
+	// ReportContent is what the reporter wrote and chose to forward.
+	ReportContent(ctx context.Context, id string) (*ReportContent, error)
+	SetReportStatus(ctx context.Context, id, status string) error
+}
+
+// Report statuses.
+const (
+	ReportOpen      = "open"
+	ReportReviewed  = "reviewed"
+	ReportDismissed = "dismissed"
+)
+
+func validReportStatus(s string) bool {
+	return s == ReportOpen || s == ReportReviewed || s == ReportDismissed
+}
+
+// Report is one row of the admin_reports view: no report text.
+type Report struct {
+	ID               string
+	Reason           string
+	Status           string
+	CreatedAt        int64
+	ReportedAccount  string
+	ReportedUsername string
+	ReporterAccount  string
+	ReporterUsername string
+	// Reported30d counts reports against the reported account in 30 days.
+	Reported30d  int64
+	DetailsChars int64
+	MessageCount int64
+}
+
+// ReportContent is the plaintext a reporter sent.
+type ReportContent struct {
+	Details  string
+	Messages []string
 }
 
 // Passkey is one admin passkey.
@@ -56,6 +96,7 @@ type Totals struct {
 	Queued         int64
 	OldestQueuedMs int64
 	Reports        int64
+	OpenReports    int64
 	DatabaseBytes  int64
 }
 
@@ -216,8 +257,8 @@ func (d *DB) Enroll(ctx context.Context, token []byte, p Passkey) error {
 
 func (d *DB) Totals(ctx context.Context) (Totals, error) {
 	var t Totals
-	err := d.pool.QueryRow(ctx, `SELECT accounts, devices, queued, oldest_queued_ms, reports, database_bytes FROM admin_totals`).
-		Scan(&t.Accounts, &t.Devices, &t.Queued, &t.OldestQueuedMs, &t.Reports, &t.DatabaseBytes)
+	err := d.pool.QueryRow(ctx, `SELECT accounts, devices, queued, oldest_queued_ms, reports, open_reports, database_bytes FROM admin_totals`).
+		Scan(&t.Accounts, &t.Devices, &t.Queued, &t.OldestQueuedMs, &t.Reports, &t.OpenReports, &t.DatabaseBytes)
 	return t, err
 }
 
@@ -236,4 +277,69 @@ func (d *DB) SignupsByDay(ctx context.Context) (map[int64]int64, error) {
 		out[day] = n
 	}
 	return out, rows.Err()
+}
+
+const reportColumns = `id, reason, status, created_at, reported_account, reported_username,
+	reporter_account, reporter_username, reported_30d, details_chars, message_count`
+
+func scanReport(row pgx.Row) (*Report, error) {
+	var r Report
+	err := row.Scan(&r.ID, &r.Reason, &r.Status, &r.CreatedAt, &r.ReportedAccount, &r.ReportedUsername,
+		&r.ReporterAccount, &r.ReporterUsername, &r.Reported30d, &r.DetailsChars, &r.MessageCount)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (d *DB) Reports(ctx context.Context, status string, limit int) ([]Report, error) {
+	rows, err := d.pool.Query(ctx, `SELECT `+reportColumns+` FROM admin_reports
+		WHERE $1 = '' OR status = $1 ORDER BY created_at DESC, id LIMIT $2`, status, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Report
+	for rows.Next() {
+		r, err := scanReport(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *r)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) Report(ctx context.Context, id string) (*Report, error) {
+	return scanReport(d.pool.QueryRow(ctx, `SELECT `+reportColumns+` FROM admin_reports WHERE id = $1`, id))
+}
+
+func (d *DB) ReportContent(ctx context.Context, id string) (*ReportContent, error) {
+	var c ReportContent
+	var messages string
+	err := d.pool.QueryRow(ctx, `SELECT details, messages FROM admin_report_content WHERE id = $1`, id).Scan(&c.Details, &messages)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(messages), &c.Messages); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func (d *DB) SetReportStatus(ctx context.Context, id, status string) error {
+	tag, err := d.pool.Exec(ctx, `UPDATE reports SET status = $2 WHERE id = $1`, id, status)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errNotFound
+	}
+	return nil
 }

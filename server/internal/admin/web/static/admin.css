@@ -82,3 +82,21 @@ button:disabled { opacity: .5; cursor: default; }
 .warn { color: var(--warn); }
 .bad, .error { color: var(--bad); }
 .message { min-height: 1.5em; }
+header nav { display: flex; align-items: baseline; gap: 1.25rem; }
+header nav a, nav.tabs a { color: var(--muted); text-decoration: none; font-weight: 600; }
+header nav a[aria-current="page"], nav.tabs a[aria-current="page"] { color: var(--text); }
+nav.tabs { display: flex; gap: 1rem; margin: 0 0 1rem; padding-bottom: .5rem; border-bottom: 1px solid var(--line); }
+nav.tabs a[aria-current="page"] { border-bottom: 2px solid var(--accent); padding-bottom: .4rem; margin-bottom: -.55rem; }
+a { color: var(--accent); }
+dl.left dd { text-align: left; }
+dl.left { grid-template-columns: max-content 1fr; }
+blockquote {
+  margin: 0 0 .75rem;
+  padding: .6rem .9rem;
+  border-left: 3px solid var(--line);
+  background: var(--bg);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+form.row { display: flex; gap: .75rem; flex-wrap: wrap; }

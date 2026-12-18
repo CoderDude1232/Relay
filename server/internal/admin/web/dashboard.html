@@ -2,14 +2,7 @@
 <meta http-equiv="refresh" content="30; url=/?auto=1">
 </head>
 <body>
-<header>
-  <h1>Relay admin</h1>
-  <form method="post" action="/logout">
-    <span class="muted">{{.Email}} · {{.Passkey}}</span>
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <button type="submit" class="secondary">Sign out</button>
-  </form>
-</header>
+{{template "topbar" .PageHeader}}
 <main>
   {{if .DBErr}}<p class="error">Some numbers couldn't be read from the database.</p>{{end}}
   <div class="grid">
@@ -95,6 +88,7 @@
           <dt>Accounts</dt><dd>{{.Accounts}}</dd>
           <dt>Devices</dt><dd>{{.Devices}}</dd>
           <dt>Abuse reports held</dt><dd>{{.Reports}}</dd>
+          <dt>Waiting for review</dt><dd>{{if .OpenReports}}<a href="/reports" class="warn">{{.OpenReports}}</a>{{else}}0{{end}}</dd>
         </dl>
       {{end}}
       {{if .Signups}}

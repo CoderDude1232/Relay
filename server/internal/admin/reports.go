@@ -1,0 +1,200 @@
+package admin
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"regexp"
+	"time"
+)
+
+// Stage 2 (docs/ADMIN_PANEL.md): the abuse-report queue. Read-only apart
+// from a report's status. A report's text and forwarded messages are shown
+// only after a click that is audit-logged first.
+
+const reportListLimit = 200
+
+var reportIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+type PageHeader struct {
+	Email   string
+	Passkey string
+	CSRF    string
+	Page    string
+}
+
+func header(sess *session, page string) PageHeader {
+	return PageHeader{Email: sess.email, Passkey: sess.passkey, CSRF: sess.csrf, Page: page}
+}
+
+// requireSession returns the signed-in session, or sends the browser to the
+// sign-in page and returns nil.
+func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) *session {
+	sess := s.currentSession(r, true)
+	if sess == nil {
+		s.clearCookie(w, "relayadmin")
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+	}
+	return sess
+}
+
+// requirePostSession is requireSession plus the form's CSRF token.
+func (s *Server) requirePostSession(w http.ResponseWriter, r *http.Request) *session {
+	sess := s.currentSession(r, true)
+	if sess == nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return nil
+	}
+	if err := r.ParseForm(); err != nil || !csrfMatches(sess.csrf, r.PostForm.Get("csrf")) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return nil
+	}
+	return sess
+}
+
+type reportsData struct {
+	PageHeader
+	Filter  string
+	Reports []Report
+	Limit   int
+	DBErr   bool
+}
+
+func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {
+	sess := s.requireSession(w, r)
+	if sess == nil {
+		return
+	}
+	filter := r.URL.Query().Get("status")
+	if filter == "" {
+		filter = ReportOpen
+	}
+	status := filter
+	if filter == "all" {
+		status = ""
+	} else if !validReportStatus(filter) {
+		http.Redirect(w, r, "/reports", http.StatusSeeOther)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	d := reportsData{PageHeader: header(sess, "reports"), Filter: filter, Limit: reportListLimit}
+	list, err := s.store.Reports(ctx, status, reportListLimit)
+	if err != nil {
+		d.DBErr = true
+	}
+	d.Reports = list
+	s.render(w, "reports.html", d)
+}
+
+type reportData struct {
+	PageHeader
+	Report  *Report
+	Content *ReportContent
+	Error   string
+}
+
+// loadReport reads the report named in the path, answering 404 itself.
+func (s *Server) loadReport(w http.ResponseWriter, r *http.Request, ctx context.Context) *Report {
+	id := r.PathValue("id")
+	if !reportIDPattern.MatchString(id) {
+		http.NotFound(w, r)
+		return nil
+	}
+	rep, err := s.store.Report(ctx, id)
+	if errors.Is(err, errNotFound) {
+		http.NotFound(w, r)
+		return nil
+	}
+	if err != nil {
+		http.Error(w, "Couldn't read the report.", http.StatusInternalServerError)
+		return nil
+	}
+	return rep
+}
+
+func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
+	sess := s.requireSession(w, r)
+	if sess == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	rep := s.loadReport(w, r, ctx)
+	if rep == nil {
+		return
+	}
+	s.render(w, "report.html", reportData{PageHeader: header(sess, "reports"), Report: rep})
+}
+
+// handleReportContent shows what the reporter wrote and forwarded. The view
+// is logged before the content is read; no log, no content.
+func (s *Server) handleReportContent(w http.ResponseWriter, r *http.Request) {
+	sess := s.requirePostSession(w, r)
+	if sess == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	rep := s.loadReport(w, r, ctx)
+	if rep == nil {
+		return
+	}
+	d := reportData{PageHeader: header(sess, "reports"), Report: rep}
+	if s.audit(ctx, sess.email, ActionReportViewed, rep.ID, "against "+accountLabel(rep.ReportedUsername, rep.ReportedAccount)) != nil {
+		d.Error = "The audit log couldn't be written, so the report's content isn't shown."
+		s.render(w, "report.html", d)
+		return
+	}
+	content, err := s.store.ReportContent(ctx, rep.ID)
+	if err != nil {
+		d.Error = "Couldn't read the report's content."
+	} else {
+		d.Content = content
+	}
+	s.render(w, "report.html", d)
+}
+
+func (s *Server) handleReportStatus(w http.ResponseWriter, r *http.Request) {
+	sess := s.requirePostSession(w, r)
+	if sess == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	rep := s.loadReport(w, r, ctx)
+	if rep == nil {
+		return
+	}
+	status := r.PostForm.Get("status")
+	if !validReportStatus(status) {
+		http.Error(w, "Unknown status.", http.StatusBadRequest)
+		return
+	}
+	if status != rep.Status {
+		// Logged first, like every action: no log, no change.
+		if s.audit(ctx, sess.email, ActionReportStatus, rep.ID, rep.Status+" → "+status) != nil {
+			s.render(w, "report.html", reportData{PageHeader: header(sess, "reports"), Report: rep,
+				Error: "The audit log couldn't be written, so the status wasn't changed."})
+			return
+		}
+		if err := s.store.SetReportStatus(ctx, rep.ID, status); err != nil {
+			http.Error(w, "Couldn't change the status.", http.StatusInternalServerError)
+			return
+		}
+	}
+	http.Redirect(w, r, "/reports", http.StatusSeeOther)
+}
+
+// accountLabel is how the panel names an account: its current username and
+// the start of its id, or "deleted account" once it's gone.
+func accountLabel(username, id string) string {
+	short := id
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	if username == "" {
+		return "deleted account " + short
+	}
+	return "@" + username + " " + short
+}

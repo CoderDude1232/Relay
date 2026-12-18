@@ -1,6 +1,7 @@
 // Package admin is relayadmin's web panel (docs/ADMIN_PANEL.md): Cloudflare
 // Access in front, its own passkey sign-in, an audit log of every sign-in,
-// and a read-only health page. It holds no keys and can't reach users.
+// a read-only health page and the abuse-report queue. It holds no keys and
+// can't reach users.
 package admin
 
 import (
@@ -106,6 +107,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /enroll/begin", s.handleEnrollBegin)
 	mux.HandleFunc("POST /enroll/finish", s.handleEnrollFinish)
 	mux.HandleFunc("POST /logout", s.handleLogout)
+	mux.HandleFunc("GET /reports", s.handleReports)
+	mux.HandleFunc("GET /reports/{id}", s.handleReport)
+	mux.HandleFunc("POST /reports/{id}/content", s.handleReportContent)
+	mux.HandleFunc("POST /reports/{id}/status", s.handleReportStatus)
 	return s.secureHeaders(s.requireIdentity(mux))
 }
 

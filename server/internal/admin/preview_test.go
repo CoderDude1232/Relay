@@ -2,6 +2,7 @@ package admin
 
 import (
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,7 +27,12 @@ func TestWritePreview(t *testing.T) {
 	b.signIn(key)
 	_, dash := b.do(http.MethodGet, "/", nil, "")
 	_, enroll := b.do(http.MethodGet, "/enroll", nil, "")
-	for name, page := range map[string]string{"dashboard.html": dash, "login.html": login, "enroll.html": enroll} {
+	h.addReport()
+	_, reports := b.do(http.MethodGet, "/reports", nil, "")
+	_, report := b.do(http.MethodGet, "/reports/"+reportID, nil, "")
+	_, content := b.postForm("/reports/"+reportID+"/content", url.Values{"csrf": {b.csrf("/reports/" + reportID)}})
+	for name, page := range map[string]string{"dashboard.html": dash, "login.html": login, "enroll.html": enroll,
+		"reports.html": reports, "report.html": report, "report-content.html": content} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(inline(page)), 0o644); err != nil {
 			t.Fatal(err)
 		}

@@ -1,0 +1,52 @@
+{{template "head" "Report"}}
+</head>
+<body>
+{{template "topbar" .PageHeader}}
+<main>
+  <p><a href="/reports">← Reports</a></p>
+  {{with .Report}}
+  <section class="wide">
+    <h2>Report: {{.Reason}}</h2>
+    <dl class="left">
+      <dt>Filed</dt><dd>{{time .CreatedAt}}</dd>
+      <dt>Reported account</dt><dd><code>{{account .ReportedUsername .ReportedAccount}}</code></dd>
+      <dt>Reports against it, 30 days</dt><dd{{if ge .Reported30d 3}} class="warn"{{end}}>{{.Reported30d}}</dd>
+      <dt>Reported by</dt><dd><code>{{account .ReporterUsername .ReporterAccount}}</code></dd>
+      <dt>Status</dt><dd>{{.Status}}</dd>
+    </dl>
+  </section>
+
+  <section class="wide">
+    <h2>What was reported</h2>
+    {{if $.Error}}<p class="error">{{$.Error}}</p>{{end}}
+    {{with $.Content}}
+      {{if .Details}}<h3>Reporter's note</h3><blockquote>{{.Details}}</blockquote>{{end}}
+      {{if .Messages}}<h3>Forwarded messages</h3>
+        {{range .Messages}}<blockquote>{{.}}</blockquote>{{end}}
+      {{end}}
+      {{if and (not .Details) (not .Messages)}}<p class="muted">The reporter gave only a reason.</p>{{end}}
+    {{else}}
+      {{if or .MessageCount .DetailsChars}}
+      <p>{{if .MessageCount}}{{.MessageCount}} forwarded message{{if ne .MessageCount 1}}s{{end}}{{end}}{{if and .MessageCount .DetailsChars}} and {{end}}{{if .DetailsChars}}a note from the reporter{{end}}. These are plaintext the reporter chose to send; opening them is recorded in the audit log.</p>
+      <form method="post" action="/reports/{{.ID}}/content">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button type="submit">Show content</button>
+      </form>
+      {{else}}<p class="muted">The reporter gave only a reason.</p>{{end}}
+    {{end}}
+  </section>
+
+  <section class="wide">
+    <h2>Status</h2>
+    <form method="post" action="/reports/{{.ID}}/status" class="row">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      {{if ne .Status "reviewed"}}<button type="submit" name="status" value="reviewed">Mark reviewed</button>{{end}}
+      {{if ne .Status "dismissed"}}<button type="submit" name="status" value="dismissed" class="secondary">Dismiss</button>{{end}}
+      {{if ne .Status "open"}}<button type="submit" name="status" value="open" class="secondary">Reopen</button>{{end}}
+    </form>
+    <p class="muted small">Suspending or deleting an account comes in stage 3.</p>
+  </section>
+  {{end}}
+</main>
+</body>
+</html>

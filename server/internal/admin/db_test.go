@@ -89,4 +89,54 @@ func TestDB(t *testing.T) {
 	if _, err := db.SignupsByDay(ctx); err != nil {
 		t.Fatal(err)
 	}
+
+	// Reports. The accounts don't exist, so the usernames come back empty.
+	reported, reporter := "a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002"
+	if _, err := db.pool.Exec(ctx, `DELETE FROM reports WHERE reported_account = $1`, reported); err != nil {
+		t.Fatal(err)
+	}
+	id, err := st.CreateReport(reporter, reported, "spam", "a note", `["hello","there"]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateReport(reporter, reported, "harassment", "", "[]"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := db.Report(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != ReportOpen || r.Reason != "spam" || r.ReportedUsername != "" || r.Reported30d != 2 ||
+		r.MessageCount != 2 || r.DetailsChars != 6 {
+		t.Fatalf("Report = %+v", r)
+	}
+	c, err := db.ReportContent(ctx, id)
+	if err != nil || c.Details != "a note" || len(c.Messages) != 2 || c.Messages[1] != "there" {
+		t.Fatalf("ReportContent = %+v, %v", c, err)
+	}
+	if err := db.SetReportStatus(ctx, id, ReportReviewed); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetReportStatus(ctx, id, "bogus"); err == nil {
+		t.Fatal("the database took an unknown status")
+	}
+	open, err := db.Reports(ctx, ReportOpen, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range open {
+		if o.ID == id {
+			t.Fatal("a reviewed report is listed as open")
+		}
+	}
+	if all, err := db.Reports(ctx, "", 50); err != nil || len(all) < 2 {
+		t.Fatalf("Reports(all) = %d, %v", len(all), err)
+	}
+	if totals, err := db.Totals(ctx); err != nil || totals.OpenReports < 1 {
+		t.Fatalf("Totals = %+v, %v", totals, err)
+	}
+	if err := db.SetReportStatus(ctx, "a0000000-0000-4000-8000-00000000ffff", ReportReviewed); err == nil {
+		t.Fatal("status set on a report that doesn't exist")
+	}
+	_, _ = db.pool.Exec(ctx, `DELETE FROM reports WHERE reported_account = $1`, reported)
 }
