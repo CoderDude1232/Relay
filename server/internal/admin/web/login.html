@@ -1,0 +1,16 @@
+{{template "head" "Sign in"}}
+<script src="/static/webauthn.js" defer></script>
+</head>
+<body class="narrow">
+<main>
+  <h1>Relay admin</h1>
+  <p class="muted">Cloudflare Access let you in as <strong>{{.Email}}</strong>. Now sign in with your admin passkey.</p>
+  {{if .Locked}}
+  <p class="error">Too many failed sign-ins. Try again after {{.Until.UTC.Format "15:04"}} UTC.</p>
+  {{else}}
+  <button id="go" data-flow="login" type="button">Sign in with passkey</button>
+  {{end}}
+  <p id="message" class="message" role="status"></p>
+</main>
+</body>
+</html>

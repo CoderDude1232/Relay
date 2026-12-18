@@ -601,6 +601,9 @@ CREATE TABLE IF NOT EXISTS group_invites (
 			return err
 		}
 	}
+	if err := s.migrateAdmin(ctx); err != nil {
+		return err
+	}
 	s.ensureUsernameCaseIndex(ctx)
 	return s.ensureMailboxIDs(ctx)
 }

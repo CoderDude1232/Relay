@@ -36,6 +36,8 @@ falls back to plaintext). For a remote DB use `sslmode=verify-full`.
 | `-history-min-free` | `2147483648` (2 GiB) | Free bytes to keep on the `-history-dir` filesystem. Below it, new segments go to `-history-remote-url`. |
 | `-history-remote-url` | (none) | historyd base URL, e.g. `https://turn.relaymsg.app:9479`. Empty = no failover (a full local disk means `507`). |
 | `-history-remote-secret-file` | (none) | File holding the secret shared with historyd (≥ 32 bytes, e.g. `openssl rand -hex 32`). Required with `-history-remote-url`. |
+| `-admin-socket` | (none) | Unix socket for relayadmin's read-only `GET /status` (see *Admin panel*). Empty = off. Never on the public listener. |
+| `-admin-socket-group` | (none) | Group given read/write on `-admin-socket` (mode `0660`), normally `relayadmin`. Empty = relayd's own group. |
 
 HTTP server limits: 10 s to read request headers, 16 KiB max headers, 120 s
 keep-alive idle timeout, and per-request deadlines of 30 s (read) / 60 s
@@ -1183,3 +1185,47 @@ at issuance, so the two can't be matched cryptographically. Timing and source
 address can still correlate them, so the app redeems after a random delay.
 Refunds can't be revoked early (status lasts at most to the end of the
 period). Flags: `-supporter-key`, `-supporter-allow-sandbox`.
+
+## Admin panel (`cmd/relayadmin`)
+
+Design: `docs/ADMIN_PANEL.md`. A separate binary, run as its own user, that
+listens on `127.0.0.1:8090` and is reached only through a Cloudflare Tunnel to
+`admin.relaymsg.app` behind Cloudflare Access. Stage 1 is read-only.
+
+- **Sign-in.** Every request needs a valid Cloudflare Access JWT
+  (`Cf-Access-Jwt-Assertion`: RS256, the team's issuer, the application's
+  AUD tag, unexpired, email in `-access-emails`); otherwise `403`. Then the
+  panel's own passkey (WebAuthn, RP id = the origin's host, user
+  verification required); the passkey must belong to the same email Access
+  signed in. Five failures in 15 minutes lock sign-in for 15 minutes.
+  Sessions are in memory only (restart = signed out): 15 minutes idle (the
+  page's automatic refresh doesn't count), 8 hours at most, cookie
+  `__Host-relayadmin` (`Secure`, `HttpOnly`, `SameSite=Strict`). Every POST
+  must carry the panel's `Origin`; sign-out also needs the session's CSRF
+  token. Strict CSP, no inline script.
+- **Passkeys** are added with `relayadmin enroll -email <access email> -name
+  <label>` over SSH, which prints a one-time link valid for 10 minutes. The
+  token rides in the URL fragment, so it never reaches a log.
+- **Audit log** (`admin_audit`): sign-ins, failures, lockouts, sign-outs,
+  enrolment links, enrolments and panel starts. Each row's SHA-256 covers the
+  row and the previous row's hash (`relayadmin verify-audit` checks the
+  chain). Sign-in is refused, and the panel won't start, if the log can't be
+  written. Not swept.
+- **Data.** relayadmin connects as the `relayadmin` Postgres role
+  (`deploy/relayadmin.sql`): `SELECT` on the views `admin_totals` (counts of
+  accounts, devices, queued envelopes, reports; oldest queued time; database
+  size) and `admin_signups_by_day` (new accounts per day, 30 days), plus its
+  own tables `admin_audit` (insert/select), `admin_passkeys` and
+  `admin_enroll_tokens`. relayd creates these at startup and never uses
+  them. Live numbers come from relayd's `-admin-socket`: `GET /status` →
+  `{version, startedAt, now, connections, attachmentBytes, attachmentCap,
+  phoneConfigured, phoneSentToday, phoneDailyCap, emailConfigured,
+  emailSentToday, emailDailyCap, turnConfigured, turnFailover, turnHealthy,
+  turnAgent?: {overloaded, reason, monthUsedGB, monthLimitGB, at}, history?:
+  {localFreeBytes, localMinFree, remoteConfigured, remoteHealthy}}`. Counts
+  and health only; the code-sent counts restart at zero with relayd.
+- **Flags** (`relayadmin serve`): `-addr` (loopback only), `-dsn`
+  (`$RELAYADMIN_DSN`), `-origin`, `-access-team`, `-access-aud`,
+  `-access-emails`, `-relayd-socket`. `-dev-no-access <email>` skips Access
+  for local testing and is refused unless `-origin` is `http://localhost:…`.
+  Unit file: `deploy/relayadmin.service`.

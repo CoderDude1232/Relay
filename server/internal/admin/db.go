@@ -1,0 +1,239 @@
+package admin
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Store is what the panel reads and writes. DB is the real one; tests use a
+// fake.
+type Store interface {
+	Audit(ctx context.Context, actor, action, target, detail string) error
+	AllAudit(ctx context.Context) ([]AuditEntry, error)
+
+	Passkey(ctx context.Context, credentialID []byte) (*Passkey, error)
+	Passkeys(ctx context.Context, email string) ([]Passkey, error)
+	PasskeyUsed(ctx context.Context, credentialID []byte, cred webauthn.Credential) error
+	CreateEnrollToken(ctx context.Context, token []byte, email, name string, expires time.Time) error
+	EnrollToken(ctx context.Context, token []byte) (*EnrollToken, error)
+	// Enroll stores the passkey and spends the token in one transaction; it
+	// fails if the token is already gone.
+	Enroll(ctx context.Context, token []byte, p Passkey) error
+
+	Totals(ctx context.Context) (Totals, error)
+	SignupsByDay(ctx context.Context) (map[int64]int64, error)
+}
+
+// Passkey is one admin passkey.
+type Passkey struct {
+	CredentialID []byte
+	Email        string
+	UserHandle   []byte
+	Credential   webauthn.Credential
+	Name         string
+	CreatedAt    int64
+	LastUsedAt   int64
+}
+
+// EnrollToken is an unspent enrolment link.
+type EnrollToken struct {
+	Email     string
+	Name      string
+	ExpiresAt int64
+}
+
+// Totals are the counts from the admin_totals view.
+type Totals struct {
+	Accounts       int64
+	Devices        int64
+	Queued         int64
+	OldestQueuedMs int64
+	Reports        int64
+	DatabaseBytes  int64
+}
+
+var errNotFound = errors.New("not found")
+
+// DB is the Postgres store, connected as the relayadmin role.
+type DB struct{ pool *pgxpool.Pool }
+
+// OpenDB connects to dsn.
+func OpenDB(ctx context.Context, dsn string) (*DB, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	cfg.MaxConns = 4
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return &DB{pool: pool}, nil
+}
+
+func (d *DB) Close() { d.pool.Close() }
+
+// auditLockKey serializes appends so each row chains onto the one before.
+const auditLockKey = 0x52454c4159 // "RELAY"
+
+func (d *DB) Audit(ctx context.Context, actor, action, target, detail string) error {
+	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, int64(auditLockKey)); err != nil {
+			return err
+		}
+		prev := genesisHash
+		err := tx.QueryRow(ctx, `SELECT hash FROM admin_audit ORDER BY id DESC LIMIT 1`).Scan(&prev)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		at := time.Now().UnixMilli()
+		_, err = tx.Exec(ctx,
+			`INSERT INTO admin_audit (at, actor, action, target, detail, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			at, actor, action, target, detail, prev, auditHash(prev, at, actor, action, target, detail))
+		return err
+	})
+}
+
+func (d *DB) queryAudit(ctx context.Context, sql string, args ...any) ([]AuditEntry, error) {
+	rows, err := d.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (AuditEntry, error) {
+		var e AuditEntry
+		err := row.Scan(&e.ID, &e.At, &e.Actor, &e.Action, &e.Target, &e.Detail, &e.PrevHash, &e.Hash)
+		return e, err
+	})
+}
+
+func (d *DB) AllAudit(ctx context.Context) ([]AuditEntry, error) {
+	return d.queryAudit(ctx, `SELECT id, at, actor, action, target, detail, prev_hash, hash
+		FROM admin_audit ORDER BY id`)
+}
+
+func scanPasskey(row pgx.Row) (*Passkey, error) {
+	var p Passkey
+	var cred []byte
+	if err := row.Scan(&p.CredentialID, &p.Email, &p.UserHandle, &cred, &p.Name, &p.CreatedAt, &p.LastUsedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, errNotFound
+		}
+		return nil, err
+	}
+	if err := json.Unmarshal(cred, &p.Credential); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+const passkeyColumns = `credential_id, admin_email, user_handle, credential, name, created_at, last_used_at`
+
+func (d *DB) Passkey(ctx context.Context, credentialID []byte) (*Passkey, error) {
+	return scanPasskey(d.pool.QueryRow(ctx, `SELECT `+passkeyColumns+` FROM admin_passkeys WHERE credential_id = $1`, credentialID))
+}
+
+func (d *DB) Passkeys(ctx context.Context, email string) ([]Passkey, error) {
+	rows, err := d.pool.Query(ctx, `SELECT `+passkeyColumns+` FROM admin_passkeys WHERE admin_email = $1 ORDER BY created_at`, email)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Passkey
+	for rows.Next() {
+		p, err := scanPasskey(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) PasskeyUsed(ctx context.Context, credentialID []byte, cred webauthn.Credential) error {
+	data, err := json.Marshal(cred)
+	if err != nil {
+		return err
+	}
+	_, err = d.pool.Exec(ctx, `UPDATE admin_passkeys SET credential = $2, last_used_at = $3 WHERE credential_id = $1`,
+		credentialID, data, time.Now().UnixMilli())
+	return err
+}
+
+func tokenHash(token []byte) []byte {
+	h := sha256.Sum256(token)
+	return h[:]
+}
+
+func (d *DB) CreateEnrollToken(ctx context.Context, token []byte, email, name string, expires time.Time) error {
+	_, err := d.pool.Exec(ctx, `INSERT INTO admin_enroll_tokens (token_hash, admin_email, name, expires_at) VALUES ($1, $2, $3, $4)`,
+		tokenHash(token), email, name, expires.UnixMilli())
+	return err
+}
+
+func (d *DB) EnrollToken(ctx context.Context, token []byte) (*EnrollToken, error) {
+	var t EnrollToken
+	err := d.pool.QueryRow(ctx, `SELECT admin_email, name, expires_at FROM admin_enroll_tokens WHERE token_hash = $1`,
+		tokenHash(token)).Scan(&t.Email, &t.Name, &t.ExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+func (d *DB) Enroll(ctx context.Context, token []byte, p Passkey) error {
+	data, err := json.Marshal(p.Credential)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM admin_enroll_tokens WHERE token_hash = $1 AND expires_at > $2`,
+			tokenHash(token), time.Now().UnixMilli())
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return errNotFound
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO admin_passkeys (`+passkeyColumns+`) VALUES ($1, $2, $3, $4, $5, $6, 0)`,
+			p.CredentialID, p.Email, p.UserHandle, data, p.Name, p.CreatedAt)
+		return err
+	})
+}
+
+func (d *DB) Totals(ctx context.Context) (Totals, error) {
+	var t Totals
+	err := d.pool.QueryRow(ctx, `SELECT accounts, devices, queued, oldest_queued_ms, reports, database_bytes FROM admin_totals`).
+		Scan(&t.Accounts, &t.Devices, &t.Queued, &t.OldestQueuedMs, &t.Reports, &t.DatabaseBytes)
+	return t, err
+}
+
+func (d *DB) SignupsByDay(ctx context.Context) (map[int64]int64, error) {
+	rows, err := d.pool.Query(ctx, `SELECT day, accounts FROM admin_signups_by_day`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]int64{}
+	for rows.Next() {
+		var day, n int64
+		if err := rows.Scan(&day, &n); err != nil {
+			return nil, err
+		}
+		out[day] = n
+	}
+	return out, rows.Err()
+}

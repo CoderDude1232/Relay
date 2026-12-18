@@ -1,0 +1,84 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f6f6f8;
+  --card: #ffffff;
+  --text: #16161a;
+  --muted: #6b6b76;
+  --line: #e3e3e8;
+  --accent: #e8336d;
+  --good: #1f8f4e;
+  --warn: #b26a00;
+  --bad: #c62828;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f0f12;
+    --card: #1a1a1f;
+    --text: #ececf1;
+    --muted: #9a9aa6;
+    --line: #2c2c34;
+    --good: #4cc27f;
+    --warn: #f0a742;
+    --bad: #ff6b6b;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+}
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.5rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--card);
+}
+header form { display: flex; align-items: center; gap: .75rem; }
+h1 { font-size: 1.25rem; margin: 0; }
+h2 { font-size: 1rem; margin: 0 0 .75rem; }
+h3 { font-size: .9rem; margin: 1rem 0 .5rem; color: var(--muted); font-weight: 600; }
+main { padding: 1.5rem; max-width: 1200px; margin: 0 auto; }
+body.narrow main { max-width: 440px; margin-top: 12vh; }
+body.narrow h1 { margin-bottom: .5rem; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 1rem; }
+section {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 1rem 1.25rem;
+}
+section.wide { grid-column: 1 / -1; }
+dl { display: grid; grid-template-columns: 1fr auto; gap: .35rem 1rem; margin: 0 0 .75rem; }
+dt { color: var(--muted); }
+dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+meter { width: 100%; height: .6rem; }
+table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+table.signups td { border: 0; padding: .15rem .25rem; white-space: nowrap; }
+table.signups td:nth-child(2) { width: 100%; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }
+code { font: .85em ui-monospace, SFMono-Regular, Menlo, monospace; }
+button {
+  font: inherit;
+  font-weight: 600;
+  padding: .6rem 1.1rem;
+  border-radius: 10px;
+  border: 0;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+}
+button.secondary { background: transparent; color: var(--text); border: 1px solid var(--line); padding: .4rem .8rem; }
+button:disabled { opacity: .5; cursor: default; }
+.muted { color: var(--muted); }
+.small { font-size: .85rem; }
+.good { color: var(--good); }
+.warn { color: var(--warn); }
+.bad, .error { color: var(--bad); }
+.message { min-height: 1.5em; }

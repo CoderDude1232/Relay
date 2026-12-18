@@ -40,6 +40,9 @@ type TURNHealth struct {
 	statusURL string // turnload agent; empty = liveness only
 	client    *http.Client
 	unhealthy atomic.Bool
+	// agent is turnload's last answer (nil until one arrives), for the admin
+	// status page.
+	agent atomic.Pointer[TURNAgentStatus]
 
 	// On-demand checks (a phone reporting its call's relay failed) are
 	// coalesced: one probe at a time, its result reused for a few seconds.
@@ -81,18 +84,30 @@ func (h *TURNHealth) check() (ok bool, why string) {
 		return true, ""
 	}
 	defer resp.Body.Close()
-	var st struct {
-		Overloaded bool   `json:"overloaded"`
-		Reason     string `json:"reason"`
-	}
+	var st TURNAgentStatus
 	if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&st) != nil {
 		return true, ""
 	}
+	st.At = time.Now().Unix()
+	h.agent.Store(&st)
 	if st.Overloaded {
 		return false, "overloaded: " + st.Reason
 	}
 	return true, ""
 }
+
+// TURNAgentStatus is what turnload reports (cmd/turnload).
+type TURNAgentStatus struct {
+	Overloaded   bool    `json:"overloaded"`
+	Reason       string  `json:"reason,omitempty"`
+	MonthUsedGB  float64 `json:"monthUsedGB"`
+	MonthLimitGB float64 `json:"monthLimitGB,omitempty"`
+	// At is when relayd read it (unix seconds); not sent by turnload.
+	At int64 `json:"at"`
+}
+
+// Agent returns turnload's last answer, or nil.
+func (h *TURNHealth) Agent() *TURNAgentStatus { return h.agent.Load() }
 
 // Healthy reports the last settled probe state.
 func (h *TURNHealth) Healthy() bool { return !h.unhealthy.Load() }

@@ -1,0 +1,159 @@
+package admin
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/relayapp/relay-server/internal/api"
+)
+
+type memStore struct {
+	mu        sync.Mutex
+	audit     []AuditEntry
+	passkeys  []Passkey
+	tokens    map[string]EnrollToken
+	failAudit bool
+}
+
+func newMemStore() *memStore { return &memStore{tokens: map[string]EnrollToken{}} }
+
+func (m *memStore) Audit(_ context.Context, actor, action, target, detail string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failAudit {
+		return errors.New("audit unavailable")
+	}
+	prev := genesisHash
+	if n := len(m.audit); n > 0 {
+		prev = m.audit[n-1].Hash
+	}
+	at := time.Now().UnixMilli()
+	m.audit = append(m.audit, AuditEntry{
+		ID: int64(len(m.audit) + 1), At: at, Actor: actor, Action: action, Target: target, Detail: detail,
+		PrevHash: prev, Hash: auditHash(prev, at, actor, action, target, detail),
+	})
+	return nil
+}
+
+func (m *memStore) actions() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for _, e := range m.audit {
+		out = append(out, e.Action)
+	}
+	return out
+}
+
+func (m *memStore) AllAudit(context.Context) ([]AuditEntry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]AuditEntry(nil), m.audit...), nil
+}
+
+func (m *memStore) Passkey(_ context.Context, id []byte) (*Passkey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.passkeys {
+		if bytes.Equal(p.CredentialID, id) {
+			c := p
+			return &c, nil
+		}
+	}
+	return nil, errNotFound
+}
+
+func (m *memStore) Passkeys(_ context.Context, email string) ([]Passkey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Passkey
+	for _, p := range m.passkeys {
+		if p.Email == email {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func (m *memStore) PasskeyUsed(_ context.Context, id []byte, cred webauthn.Credential) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.passkeys {
+		if bytes.Equal(m.passkeys[i].CredentialID, id) {
+			m.passkeys[i].Credential = cred
+			m.passkeys[i].LastUsedAt = time.Now().UnixMilli()
+		}
+	}
+	return nil
+}
+
+func (m *memStore) CreateEnrollToken(_ context.Context, token []byte, email, name string, expires time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.tokens[string(tokenHash(token))] = EnrollToken{Email: email, Name: name, ExpiresAt: expires.UnixMilli()}
+	return nil
+}
+
+func (m *memStore) EnrollToken(_ context.Context, token []byte) (*EnrollToken, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.tokens[string(tokenHash(token))]
+	if !ok {
+		return nil, errNotFound
+	}
+	return &t, nil
+}
+
+func (m *memStore) Enroll(_ context.Context, token []byte, p Passkey) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := string(tokenHash(token))
+	t, ok := m.tokens[k]
+	if !ok || t.ExpiresAt <= time.Now().UnixMilli() {
+		return errNotFound
+	}
+	delete(m.tokens, k)
+	m.passkeys = append(m.passkeys, p)
+	return nil
+}
+
+func (m *memStore) Totals(context.Context) (Totals, error) {
+	return Totals{Accounts: 12, Devices: 20, Queued: 3, OldestQueuedMs: time.Now().Add(-2 * time.Hour).UnixMilli(),
+		Reports: 1, DatabaseBytes: 50 << 20}, nil
+}
+
+func (m *memStore) SignupsByDay(context.Context) (map[int64]int64, error) {
+	today := time.Now().UTC().Unix() / 86400
+	return map[int64]int64{today: 2, today - 3: 5}, nil
+}
+
+type fakeStatus struct{ down bool }
+
+func (f fakeStatus) Status(context.Context) (*api.AdminStatus, error) {
+	if f.down {
+		return nil, errors.New("down")
+	}
+	agent := &api.TURNAgentStatus{MonthUsedGB: 120, MonthLimitGB: 2000}
+	return &api.AdminStatus{
+		Version: "abc123", StartedAt: time.Now().Add(-3 * time.Hour).Unix(), Now: time.Now().Unix(),
+		Connections: 4, AttachmentUsed: 1 << 30, AttachmentCap: 8 << 30,
+		PhoneConfigured: true, PhoneSentToday: 3, PhoneDailyCap: 30,
+		EmailConfigured: true, EmailSentToday: 7, EmailDailyCap: 90,
+		TURNConfigured: true, TURNFailover: true, TURNHealthy: true, TURNAgent: agent,
+	}, nil
+}
+
+// headerIdentity takes the email from a test header; empty means no Access.
+type headerIdentity struct{}
+
+func (headerIdentity) Email(r *http.Request) (string, error) {
+	if e := r.Header.Get("X-Test-Email"); e != "" {
+		return e, nil
+	}
+	return "", errNoAccess
+}

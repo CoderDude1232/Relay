@@ -11,9 +11,12 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"os/user"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -217,7 +220,10 @@ func main() {
 	historyMinFree := flag.Int64("history-min-free", 2<<30, "free bytes to keep on the -history-dir filesystem; below it new segments go to -history-remote-url")
 	historyRemoteURL := flag.String("history-remote-url", "", "historyd base URL for segments when local disk is low (e.g. https://turn.example:9479)")
 	historyRemoteSecretFile := flag.String("history-remote-secret-file", "", "path to the secret shared with historyd")
+	adminSocket := flag.String("admin-socket", "", "Unix socket path for relayadmin's read-only GET /status (counts and health only); empty = off")
+	adminSocketGroup := flag.String("admin-socket-group", "", "group given read/write on -admin-socket (relayadmin's group); empty = relayd's own")
 	flag.Parse()
+	startedAt := time.Now()
 	if *sendTokenPublic {
 		is, err := sendtoken.LoadOrCreateIssuer(*sendTokenKey)
 		if err != nil {
@@ -530,6 +536,13 @@ func main() {
 	}
 	apiHandler := apiServer.Handler()
 	go runRateLimiterGC(apiServer)
+	if *adminSocket != "" {
+		if err := serveAdminSocket(*adminSocket, *adminSocketGroup, apiServer.AdminHandler(startedAt)); err != nil {
+			slog.Error("admin socket", "err", err)
+			os.Exit(1)
+		}
+		slog.Info("admin status socket enabled", "path", *adminSocket)
+	}
 
 	// With TLS, serve HTTP/3 (QUIC) on UDP alongside HTTP/2 on TCP. Clients
 	// with assumesHTTP3Capable try QUIC first and fall back to TCP.
@@ -607,6 +620,57 @@ func main() {
 	}
 	srv.Shutdown(ctx)
 	slog.Info("relayd stopped")
+}
+
+// serveAdminSocket serves h on a Unix socket at path, readable and writable
+// only by relayd and group. A leftover socket from an earlier run is replaced;
+// any other file at path is an error.
+func serveAdminSocket(path, group string, h http.Handler) error {
+	if fi, err := os.Lstat(path); err == nil {
+		if fi.Mode()&os.ModeSocket == 0 {
+			return fmt.Errorf("%s exists and isn't a socket", path)
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(path, 0o660); err != nil {
+		ln.Close()
+		return err
+	}
+	if group != "" {
+		g, err := user.LookupGroup(group)
+		if err != nil {
+			ln.Close()
+			return err
+		}
+		gid, err := strconv.Atoi(g.Gid)
+		if err != nil {
+			ln.Close()
+			return err
+		}
+		if err := os.Chown(path, -1, gid); err != nil {
+			ln.Close()
+			return err
+		}
+	}
+	srv := &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		ErrorLog:          log.New(io.Discard, "", 0),
+	}
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Warn("admin socket stopped", "err", privlog.Error(err))
+		}
+	}()
+	return nil
 }
 
 // turnProbeAddr returns host:port of the first plain turn: URL (UDP), for the

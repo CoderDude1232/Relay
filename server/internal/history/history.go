@@ -242,3 +242,27 @@ type BlobInfo struct {
 	Key      string `json:"key"`
 	Modified int64  `json:"modified"` // unix seconds
 }
+
+// StorageStatus is where segments can go right now, for the admin status page.
+type StorageStatus struct {
+	LocalFreeBytes   int64 `json:"localFreeBytes"`
+	LocalMinFree     int64 `json:"localMinFree"`
+	RemoteConfigured bool  `json:"remoteConfigured"`
+	RemoteHealthy    bool  `json:"remoteHealthy"`
+}
+
+// Status reports free local space and the remote's health.
+func (s *Storage) Status() StorageStatus {
+	s.mu.Lock()
+	minFree := s.minFree
+	s.mu.Unlock()
+	free, err := s.freeBytes(s.local.Dir())
+	if err != nil {
+		free = -1
+	}
+	st := StorageStatus{LocalFreeBytes: free, LocalMinFree: minFree, RemoteConfigured: s.remote != nil}
+	if s.remote != nil {
+		st.RemoteHealthy = s.remote.Healthy()
+	}
+	return st
+}
