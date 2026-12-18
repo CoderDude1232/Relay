@@ -204,6 +204,11 @@ identifiers do.
     reported account's devices (number, added, last Apple token, state);
     ticked ones are blocked and marked with Apple, behind a reason and a
     passkey tap, and the account is left alone.
+  - **Panel layout (2026-12-18):** a report page shows the report and its
+    content on the left with the account's devices (Block / Unblock per
+    device), and the account's state and actions on the right; every
+    action opens one dialog that says what it does and asks for a reason,
+    then the passkey. The nav shows open reports and appeals as badges.
   - **Unban (built 2026-12-18):** the app's "can't use Relay" screen has
     a "Request a Review" button that sends a fresh token and a message; the
     phone keeps a secret in its Keychain to check back. The panel's

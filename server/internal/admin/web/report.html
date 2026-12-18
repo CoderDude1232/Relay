@@ -5,113 +5,150 @@
 <body>
 {{template "topbar" .PageHeader}}
 <main>
-  <p><a href="/reports">← Reports</a></p>
   {{with .Report}}
-  <section class="wide">
-    <h2>Report: {{.Reason}}</h2>
-    <dl class="left">
-      <dt>Filed</dt><dd>{{time .CreatedAt}}</dd>
-      <dt>Reported account</dt><dd><code>{{account .ReportedUsername .ReportedAccount}}</code>
-        {{if .ReportedDeleted}}{{else if .ReportedSuspendedAt}} <span class="warn">suspended {{time .ReportedSuspendedAt}}</span>{{end}}</dd>
-      <dt>Reports against it, 30 days</dt><dd{{if ge .Reported30d 3}} class="warn"{{end}}>{{.Reported30d}}</dd>
-      <dt>Reported by</dt><dd><code>{{account .ReporterUsername .ReporterAccount}}</code></dd>
-      <dt>Status</dt><dd>{{.Status}}</dd>
-    </dl>
-  </section>
-
-  <section class="wide">
-    <h2>What was reported</h2>
-    {{if $.Error}}<p class="error">{{$.Error}}</p>{{end}}
-    {{with $.Content}}
-      {{if .Details}}<h3>Reporter's note</h3><blockquote>{{.Details}}</blockquote>{{end}}
-      {{if .Messages}}<h3>Forwarded messages</h3>
-        {{range .Messages}}<blockquote>{{.}}</blockquote>{{end}}
-      {{end}}
-      {{if and (not .Details) (not .Messages)}}<p class="muted">The reporter gave only a reason.</p>{{end}}
-    {{else}}
-      {{if or .MessageCount .DetailsChars}}
-      <p>{{if .MessageCount}}{{.MessageCount}} forwarded message{{if ne .MessageCount 1}}s{{end}}{{end}}{{if and .MessageCount .DetailsChars}} and {{end}}{{if .DetailsChars}}a note from the reporter{{end}}. These are plaintext the reporter chose to send; opening them is recorded in the audit log.</p>
-      <form method="post" action="/reports/{{.ID}}/content">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <button type="submit">Show content</button>
-      </form>
-      {{else}}<p class="muted">The reporter gave only a reason.</p>{{end}}
-    {{end}}
-  </section>
-
-  <section class="wide">
-    <h2>Status</h2>
+  <div class="page-head">
+    <div>
+      <div class="crumbs"><a href="/reports">Reports</a> / report</div>
+      <h1>{{.Reason}} {{template "pill" .Status}}</h1>
+      <p class="muted small">Filed {{time .CreatedAt}} by <code>{{account .ReporterUsername .ReporterAccount}}</code></p>
+    </div>
     <form method="post" action="/reports/{{.ID}}/status" class="row">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
       {{if ne .Status "reviewed"}}<button type="submit" name="status" value="reviewed">Mark reviewed</button>{{end}}
-      {{if ne .Status "dismissed"}}<button type="submit" name="status" value="dismissed" class="secondary">Dismiss</button>{{end}}
-      {{if ne .Status "open"}}<button type="submit" name="status" value="open" class="secondary">Reopen</button>{{end}}
+      {{if ne .Status "dismissed"}}<button type="submit" name="status" value="dismissed" class="ghost">Dismiss</button>{{end}}
+      {{if ne .Status "open"}}<button type="submit" name="status" value="open" class="ghost">Reopen</button>{{end}}
     </form>
-  </section>
+  </div>
 
-  <section class="wide">
-    <h2>Reported account</h2>
-    {{if .ReportedDeleted}}
-    <p class="muted">This account has been deleted.</p>
-    {{else}}
-    {{if .ReportedBanPendingAt}}
-    <p class="warn">Being banned since {{time .ReportedBanPendingAt}}. Its email, phone number and sign-in are blocked from new accounts.
-      {{.ReportedUnmarkedDevices}} device{{if ne .ReportedUnmarkedDevices 1}}s haven't{{else}} hasn't{{end}} been marked yet: each is marked the next time it connects, and the account is deleted once all are. Delete it now to stop waiting; unmarked devices then stay unmarked.</p>
-    {{else}}
-    <p>{{if .ReportedSuspendedAt}}Suspended since {{time .ReportedSuspendedAt}}. It can't sign in, send or receive until it's unsuspended.{{else}}Active.{{end}}</p>
-    {{end}}
-    <p class="muted small">Each action needs a reason and your passkey, and goes in the audit log.</p>
-    <form id="account-actions" data-report="{{.ID}}" data-csrf="{{$.CSRF}}">
-      <label for="reason">Reason</label>
-      <textarea id="reason" name="reason" rows="2" maxlength="500" required placeholder="e.g. repeated harassment, 4 reports"></textarea>
-      <div class="row">
-        {{if .ReportedBanPendingAt}}
-        <button type="button" data-action="delete" class="danger"
-          data-confirm="Delete {{account .ReportedUsername .ReportedAccount}} now? Devices not yet marked stay unmarked. This can't be undone.">Delete now</button>
+  <div class="split">
+    <div class="stack">
+      <section>
+        <h2>What was reported</h2>
+        {{if $.Error}}<p class="error">{{$.Error}}</p>{{end}}
+        {{with $.Content}}
+          {{if .Details}}<h3>Reporter's note</h3><blockquote>{{.Details}}</blockquote>{{end}}
+          {{if .Messages}}<h3>Forwarded messages ({{len .Messages}})</h3>
+            {{range .Messages}}<blockquote>{{.}}</blockquote>{{end}}
+          {{end}}
+          {{if and (not .Details) (not .Messages)}}<p class="muted">The reporter gave only a reason.</p>{{end}}
         {{else}}
-        {{if .ReportedSuspendedAt}}<button type="button" data-action="unsuspend" class="secondary">Unsuspend</button>
-        {{else}}<button type="button" data-action="suspend">Suspend</button>{{end}}
-        <button type="button" data-action="delete" class="danger"
-          data-confirm="Delete {{account .ReportedUsername .ReportedAccount}}? Their account, devices, keys and queued messages are erased. They can sign up again. This can't be undone.">Delete account</button>
-        <button type="button" data-action="ban" class="danger"
-          data-confirm="Delete and ban {{account .ReportedUsername .ReportedAccount}}? Their iPhones are marked with Apple so Relay won't sign up or in on them again, even after reinstalling, and their email, phone number and sign-in can't make a new account. This can't be undone from the panel.">Delete and ban</button>
+          {{if or .MessageCount .DetailsChars}}
+          <div class="notice neutral">
+            {{if .MessageCount}}{{.MessageCount}} forwarded message{{if ne .MessageCount 1}}s{{end}}{{end}}{{if and .MessageCount .DetailsChars}} and {{end}}{{if .DetailsChars}}a note from the reporter{{end}}.
+            This is plaintext the reporter chose to send. Opening it is recorded in the audit log.
+          </div>
+          <form method="post" action="/reports/{{.ID}}/content">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <button type="submit">Show content</button>
+          </form>
+          {{else}}<p class="muted">The reporter gave only a reason.</p>{{end}}
         {{end}}
-      </div>
-      <p class="message" role="status"></p>
-    </form>
-    {{end}}
-  </section>
-
-  {{if and (not .ReportedDeleted) (not .ReportedBanPendingAt) $.Devices}}
-  <section class="wide">
-    <h2>Block devices</h2>
-    <p class="muted small">Blocks the chosen iPhones and iPads with Apple, so Relay refuses them for every account, even after reinstalling, and leaves the account alone: it can still be used on another device. A blocked device can ask for a review (Appeals).</p>
-    <form class="account-actions" data-base="/reports/{{.ID}}/action/" data-csrf="{{$.CSRF}}">
-      <table class="devices">
-        <thead><tr><th></th><th>Device</th><th>Added</th><th>Apple token</th><th>State</th></tr></thead>
-        <tbody>
-        {{range $.Devices}}
+      </section>
+      {{if and (not .ReportedDeleted) $.Devices}}
+      <section>
+        <div class="card-head"><h2>Devices</h2></div>
+        <p class="muted small">Blocking a device marks it with Apple: Relay refuses it for every account, even after reinstalling. The account itself keeps working elsewhere.</p>
+        <table>
+          <thead><tr><th>Device</th><th>Added</th><th>State</th><th></th></tr></thead>
+          <tbody>
+          {{$rep := .}}
+          {{range $.Devices}}
           <tr>
-            <td>{{if not .Blocked}}<input type="checkbox" name="device" value="{{.DeviceID}}" id="device-{{.DeviceID}}">{{end}}</td>
-            <td><label for="device-{{.DeviceID}}">{{if eq .DeviceID 1}}1 (primary){{else}}{{.DeviceID}}{{end}}</label></td>
-            <td>{{time .AddedAt}}</td>
-            <td>{{if .TokenAt}}{{time .TokenAt}}{{else}}<span class="muted">none yet</span>{{end}}</td>
-            <td>{{if .Marked}}<span class="warn">blocked</span>{{else if .BlockPending}}<span class="warn">blocked, not yet marked</span>{{else}}active{{end}}</td>
+            <td>{{.DeviceID}}{{if eq .DeviceID 1}} <span class="muted small">primary</span>{{end}}</td>
+            <td class="small">{{time .AddedAt}}{{if not .TokenAt}}<br><span class="muted">no Apple token yet</span>{{end}}</td>
+            <td>{{if .Marked}}<span class="pill bad">Blocked</span>{{else if .BlockPending}}<span class="pill warn">Blocked, not marked</span>{{else}}<span class="pill good">Active</span>{{end}}</td>
+            <td class="actions">
+              {{if not $rep.ReportedBanPendingAt}}
+              {{if .Blocked}}
+              <button type="button" class="ghost small" data-action="unblock_devices" data-devices="{{.DeviceID}}" data-base="/reports/{{$rep.ID}}/action/"
+                data-title="Unblock device {{.DeviceID}}?"
+                data-text="Apple's mark is cleared and the relay lets this device back in for any account."
+                data-confirm="Unblock with passkey">Unblock…</button>
+              {{else}}
+              <button type="button" class="danger-ghost small" data-action="block_devices" data-devices="{{.DeviceID}}" data-base="/reports/{{$rep.ID}}/action/"
+                data-title="Block device {{.DeviceID}}?"
+                data-text="It's refused at once and marked with Apple{{if not .TokenAt}} the next time it connects (it hasn't sent a token yet){{end}}. Relay then refuses it for every account, even after reinstalling. The account isn't touched."
+                data-confirm="Block with passkey" data-danger>Block…</button>
+              {{end}}
+              {{end}}
+            </td>
           </tr>
+          {{end}}
+          </tbody>
+        </table>
+      </section>
+      {{end}}
+    </div>
+
+    <aside class="stack">
+      <section>
+        <div class="card-head">
+          <h2>Reported account</h2>
+          {{if .ReportedDeleted}}<span class="pill">Deleted</span>
+          {{else if .ReportedBanPendingAt}}<span class="pill bad">Being banned</span>
+          {{else if .ReportedSuspendedAt}}<span class="pill warn">Suspended</span>
+          {{else}}<span class="pill good">Active</span>{{end}}
+        </div>
+        <p class="account-name"><code>{{account .ReportedUsername .ReportedAccount}}</code></p>
+        <dl>
+          <dt>Reports in 30 days</dt><dd{{if ge .Reported30d 3}} class="warn"{{end}}>{{.Reported30d}}</dd>
+          {{if and .ReportedSuspendedAt (not .ReportedDeleted)}}<dt>Suspended</dt><dd>{{time .ReportedSuspendedAt}}</dd>{{end}}
+          {{if and .ReportedBanPendingAt (not .ReportedDeleted)}}<dt>Ban started</dt><dd>{{time .ReportedBanPendingAt}}</dd>{{end}}
+        </dl>
+
+        {{if .ReportedDeleted}}
+        <p class="muted small">This account no longer exists. Nothing more can be done to it here.</p>
+        {{else if .ReportedBanPendingAt}}
+        <div class="notice bad">Its email, phone number and sign-in are blocked from new accounts. {{.ReportedUnmarkedDevices}} device{{if ne .ReportedUnmarkedDevices 1}}s{{end}} still {{if ne .ReportedUnmarkedDevices 1}}need{{else}}needs{{end}} marking with Apple; each is marked when it next connects, then the account is deleted.</div>
+        <div class="actions-list">
+          <div class="action-row">
+            <div><strong>Delete now</strong><span>Stop waiting. Unmarked devices stay unmarked.</span></div>
+            <button type="button" class="danger-ghost small" data-action="delete" data-base="/reports/{{.ID}}/action/"
+              data-title="Delete {{account .ReportedUsername .ReportedAccount}} now?"
+              data-text="The account is erased without waiting for its remaining devices. Those devices won't be marked with Apple. This can't be undone."
+              data-confirm="Delete with passkey" data-danger>Delete now…</button>
+          </div>
+        </div>
+        {{else}}
+        <div class="actions-list">
+          <div class="action-row">
+            {{if .ReportedSuspendedAt}}
+            <div><strong>Unsuspend</strong><span>Let it sign in, send and receive again.</span></div>
+            <button type="button" class="ghost small" data-action="unsuspend" data-base="/reports/{{.ID}}/action/"
+              data-title="Unsuspend {{account .ReportedUsername .ReportedAccount}}?"
+              data-text="The account works again straight away on every device that isn't blocked."
+              data-confirm="Unsuspend with passkey">Unsuspend…</button>
+            {{else}}
+            <div><strong>Suspend</strong><span>Stops it sending, receiving and calling. Reversible.</span></div>
+            <button type="button" class="ghost small" data-action="suspend" data-base="/reports/{{.ID}}/action/"
+              data-title="Suspend {{account .ReportedUsername .ReportedAccount}}?"
+              data-text="Its connections are closed and it can't send, receive or call until you unsuspend it. Its owner sees Account Suspended and can still delete the account."
+              data-confirm="Suspend with passkey">Suspend…</button>
+            {{end}}
+          </div>
+          <div class="action-row">
+            <div><strong>Delete account</strong><span>Erases it. They can sign up again.</span></div>
+            <button type="button" class="danger-ghost small" data-action="delete" data-base="/reports/{{.ID}}/action/"
+              data-title="Delete {{account .ReportedUsername .ReportedAccount}}?"
+              data-text="The account, its devices, keys and queued messages are erased. Its owner can make a new account. This can't be undone."
+              data-confirm="Delete with passkey" data-danger>Delete…</button>
+          </div>
+          <div class="action-row">
+            <div><strong>Delete and ban</strong><span>Erases it and blocks its email, number, sign-in and iPhones.</span></div>
+            <button type="button" class="danger small" data-action="ban" data-base="/reports/{{.ID}}/action/"
+              data-title="Delete and ban {{account .ReportedUsername .ReportedAccount}}?"
+              data-text="Its iPhones and iPads are marked with Apple so Relay refuses them even after reinstalling, and its email, phone number and Apple/Google sign-in can't make a new account. A blocked phone can ask for a review in Appeals. The account is deleted once every device is marked."
+              data-confirm="Ban with passkey" data-danger>Ban…</button>
+          </div>
+        </div>
         {{end}}
-        </tbody>
-      </table>
-      <label for="device-reason">Reason</label>
-      <textarea id="device-reason" name="reason" rows="2" maxlength="500" required placeholder="e.g. ban evasion from this phone"></textarea>
-      <div class="row">
-        <button type="button" data-action="block_devices" data-needs-devices class="danger"
-          data-confirm="Block the chosen devices? Relay refuses them for every account from now on, even after reinstalling, until a review unblocks them.">Block selected devices</button>
-      </div>
-      <p class="message" role="status"></p>
-    </form>
-  </section>
+      </section>
+
+      <p class="muted small">Every action asks for a reason and your passkey, and is written to the audit log before it runs.</p>
+    </aside>
+  </div>
   {{end}}
-  {{end}}
+  {{template "action-dialog" .CSRF}}
 </main>
 </body>
 </html>

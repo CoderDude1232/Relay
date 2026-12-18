@@ -84,7 +84,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	now := s.now()
-	d := dashboardData{PageHeader: header(sess, "health"), Now: now}
+	d := dashboardData{PageHeader: s.header(r.Context(), sess, "health"), Now: now}
 
 	if st, err := s.status.Status(ctx); err == nil {
 		d.Relayd = st

@@ -155,7 +155,14 @@ authenticated request, with or without a token; its socket is closed) and
 DeviceCheck bit0 is set with its newest token, or on its next request that
 carries one (`pending`). The account isn't suspended, deleted or banned;
 it can still sign in on another device. After any `device not allowed` the
-app sends a token on its next request.
+app sends a token on its next request. A blocked device whose bit0 is clear
+again (an approved appeal) is let back in on its next request that carries
+a token. An admin can also undo a block directly: `POST
+/accounts/{id}/unblock-devices {"devices": [3]}` → `200 {cleared,
+unconfirmed}` (`404` if none of them are blocked) clears bit0 with the
+device's newest token and lets it back in; `unconfirmed` counts devices
+whose bit Apple wouldn't clear (they're refused wherever they send a token
+until a review clears it).
 
 **Appeals** (a blocked iPhone sold on, or a ban made in error). All three
 are unauthenticated:

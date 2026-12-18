@@ -21,10 +21,19 @@ type PageHeader struct {
 	Passkey string
 	CSRF    string
 	Page    string
+	// For the nav badges; 0 when they can't be read.
+	OpenReports int64
+	OpenAppeals int64
 }
 
-func header(sess *session, page string) PageHeader {
-	return PageHeader{Email: sess.email, Passkey: sess.passkey, CSRF: sess.csrf, Page: page}
+func (s *Server) header(ctx context.Context, sess *session, page string) PageHeader {
+	h := PageHeader{Email: sess.email, Passkey: sess.passkey, CSRF: sess.csrf, Page: page}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if t, err := s.store.Totals(ctx); err == nil {
+		h.OpenReports, h.OpenAppeals = t.OpenReports, t.OpenAppeals
+	}
+	return h
 }
 
 // requireSession returns the signed-in session, or sends the browser to the
@@ -78,7 +87,7 @@ func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	d := reportsData{PageHeader: header(sess, "reports"), Filter: filter, Limit: reportListLimit}
+	d := reportsData{PageHeader: s.header(r.Context(), sess, "reports"), Filter: filter, Limit: reportListLimit}
 	list, err := s.store.Reports(ctx, status, reportListLimit)
 	if err != nil {
 		d.DBErr = true
@@ -125,7 +134,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	if rep == nil {
 		return
 	}
-	d := reportData{PageHeader: header(sess, "reports"), Report: rep}
+	d := reportData{PageHeader: s.header(r.Context(), sess, "reports"), Report: rep}
 	d.Devices = s.reportDevices(ctx, rep)
 	s.render(w, "report.html", d)
 }
@@ -153,7 +162,7 @@ func (s *Server) handleReportContent(w http.ResponseWriter, r *http.Request) {
 	if rep == nil {
 		return
 	}
-	d := reportData{PageHeader: header(sess, "reports"), Report: rep, Devices: s.reportDevices(ctx, rep)}
+	d := reportData{PageHeader: s.header(r.Context(), sess, "reports"), Report: rep, Devices: s.reportDevices(ctx, rep)}
 	if s.audit(ctx, sess.email, ActionReportViewed, rep.ID, "against "+accountLabel(rep.ReportedUsername, rep.ReportedAccount)) != nil {
 		d.Error = "The audit log couldn't be written, so the report's content isn't shown."
 		s.render(w, "report.html", d)
@@ -187,7 +196,7 @@ func (s *Server) handleReportStatus(w http.ResponseWriter, r *http.Request) {
 	if status != rep.Status {
 		// Logged first, like every action: no log, no change.
 		if s.audit(ctx, sess.email, ActionReportStatus, rep.ID, rep.Status+" → "+status) != nil {
-			s.render(w, "report.html", reportData{PageHeader: header(sess, "reports"), Report: rep,
+			s.render(w, "report.html", reportData{PageHeader: s.header(r.Context(), sess, "reports"), Report: rep,
 				Error: "The audit log couldn't be written, so the status wasn't changed."})
 			return
 		}

@@ -201,6 +201,38 @@ func (s *Store) MarkDeviceBanned(accountID string, deviceID uint32) (remaining i
 	return remaining, err
 }
 
+// BlockedDevices returns those of the given devices that are blocked.
+func (s *Store) BlockedDevices(accountID string, deviceIDs []uint32) ([]BanDevice, error) {
+	ids := make([]int64, len(deviceIDs))
+	for i, d := range deviceIDs {
+		ids[i] = int64(d)
+	}
+	rows, err := s.db.Query(context.Background(), `SELECT device_id, COALESCE(device_check_token, ''), device_check_at, device_check_marked
+		FROM devices WHERE account_id = $1 AND device_id = ANY($2) AND (device_check_marked OR device_ban_pending)
+		ORDER BY device_id`, accountID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BanDevice
+	for rows.Next() {
+		var d BanDevice
+		if err := rows.Scan(&d.DeviceID, &d.Token, &d.TokenAt, &d.Marked); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// UnblockDevice lets a blocked device back in (its DeviceCheck bit was
+// cleared by an approved review).
+func (s *Store) UnblockDevice(accountID string, deviceID uint32) error {
+	_, err := s.db.Exec(context.Background(), `UPDATE devices SET device_check_marked = FALSE, device_ban_pending = FALSE
+		WHERE account_id = $1 AND device_id = $2`, accountID, deviceID)
+	return err
+}
+
 // IdentifierBanned reports whether an identifier of kind ("email", "phone",
 // "link", "supabase") is banned, for answering before any work is done.
 func (s *Store) IdentifierBanned(kind string, value []byte) (bool, error) {

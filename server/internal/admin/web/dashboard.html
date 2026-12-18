@@ -4,6 +4,12 @@
 <body>
 {{template "topbar" .PageHeader}}
 <main>
+  <div class="page-head">
+    <div>
+      <h1>Health</h1>
+      <p class="muted small">Updated {{.Now.UTC.Format "15:04:05"}} UTC · refreshes every 30 seconds (that doesn't keep you signed in).</p>
+    </div>
+  </div>
   {{if .DBErr}}<p class="error">Some numbers couldn't be read from the database.</p>{{end}}
   <div class="grid">
     <section>
@@ -12,7 +18,7 @@
         <p class="bad">relayd isn't answering on its admin socket.</p>
       {{else}}{{with .Relayd}}
         <dl>
-          <dt>Status</dt><dd class="good">Running</dd>
+          <dt>Status</dt><dd><span class="pill good">Running</span></dd>
           <dt>Version</dt><dd><code>{{.Version}}</code></dd>
           <dt>Uptime</dt><dd>{{duration $.Uptime}}</dd>
           <dt>Connected devices</dt><dd>{{.Connections}}</dd>
@@ -102,16 +108,15 @@
 
     <section class="wide">
       <h2>Audit log</h2>
-      <p>{{if .ChainOK}}<span class="good">Chain intact</span>{{else}}<span class="bad">Chain broken at entry {{.ChainBad}}</span>{{end}} · {{.AuditRows}} entries</p>
+      <p>{{if .ChainOK}}<span class="pill good">Chain intact</span>{{else}}<span class="pill bad">Chain broken at entry {{.ChainBad}}</span>{{end}} <span class="muted small">{{.AuditRows}} entries</span></p>
       <table>
         <thead><tr><th>When</th><th>Who</th><th>What</th><th>Detail</th></tr></thead>
         <tbody>
-        {{range .Audit}}<tr><td>{{time .At}}</td><td>{{.Actor}}</td><td>{{.Action}}</td><td>{{.Detail}}</td></tr>{{end}}
+        {{range .Audit}}<tr><td class="small muted">{{time .At}}</td><td>{{.Actor}}</td><td><code>{{.Action}}</code></td><td>{{.Detail}}</td></tr>{{end}}
         </tbody>
       </table>
     </section>
   </div>
-  <p class="muted small">Updated {{.Now.UTC.Format "15:04:05"}} UTC. Refreshes every 30 seconds; that doesn't keep you signed in.</p>
 </main>
 </body>
 </html>

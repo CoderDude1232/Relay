@@ -3,8 +3,13 @@
 <body>
 {{template "topbar" .PageHeader}}
 <main>
-  <section class="wide">
-    <h2>Abuse reports</h2>
+  <div class="page-head">
+    <div>
+      <h1>Abuse reports</h1>
+      <p class="muted small">Deleted after 180 days, and when the reporting account is deleted.</p>
+    </div>
+  </div>
+  <section>
     <nav class="tabs">
       <a href="/reports?status=open"{{if eq .Filter "open"}} aria-current="page"{{end}}>Open</a>
       <a href="/reports?status=reviewed"{{if eq .Filter "reviewed"}} aria-current="page"{{end}}>Reviewed</a>
@@ -12,25 +17,25 @@
       <a href="/reports?status=all"{{if eq .Filter "all"}} aria-current="page"{{end}}>All</a>
     </nav>
     {{if .DBErr}}<p class="error">The reports couldn't be read from the database.</p>
-    {{else if not .Reports}}<p class="muted">No {{if ne .Filter "all"}}{{.Filter}} {{end}}reports.</p>
+    {{else if not .Reports}}<p class="empty">No {{if ne .Filter "all"}}{{.Filter}} {{end}}reports.</p>
     {{else}}
-    <table>
-      <thead><tr><th>When</th><th>Reason</th><th>Reported</th><th class="num">In 30 days</th><th>Reporter</th><th>Includes</th><th>Status</th></tr></thead>
+    <table class="rows">
+      <thead><tr><th>Reason</th><th>Reported</th><th class="num">30 days</th><th>Reporter</th><th>Includes</th><th>Status</th><th>When</th></tr></thead>
       <tbody>
       {{range .Reports}}<tr>
-        <td><a href="/reports/{{.ID}}">{{time .CreatedAt}}</a></td>
-        <td>{{.Reason}}</td>
-        <td><code>{{account .ReportedUsername .ReportedAccount}}</code></td>
+        <td><a href="/reports/{{.ID}}"><strong>{{.Reason}}</strong></a></td>
+        <td><code>{{account .ReportedUsername .ReportedAccount}}</code>
+          {{if .ReportedDeleted}} <span class="pill">Deleted</span>{{else if .ReportedBanPendingAt}} <span class="pill bad">Being banned</span>{{else if .ReportedSuspendedAt}} <span class="pill warn">Suspended</span>{{end}}</td>
         <td class="num{{if ge .Reported30d 3}} warn{{end}}">{{.Reported30d}}</td>
         <td><code>{{account .ReporterUsername .ReporterAccount}}</code></td>
-        <td class="muted">{{if .MessageCount}}{{.MessageCount}} message{{if ne .MessageCount 1}}s{{end}}{{end}}{{if and .MessageCount .DetailsChars}}, {{end}}{{if .DetailsChars}}a note{{end}}{{if and (not .MessageCount) (not .DetailsChars)}}reason only{{end}}</td>
-        <td>{{.Status}}</td>
+        <td class="muted small">{{if .MessageCount}}{{.MessageCount}} message{{if ne .MessageCount 1}}s{{end}}{{end}}{{if and .MessageCount .DetailsChars}}, {{end}}{{if .DetailsChars}}a note{{end}}{{if and (not .MessageCount) (not .DetailsChars)}}reason only{{end}}</td>
+        <td>{{template "pill" .Status}}</td>
+        <td class="small muted">{{time .CreatedAt}}</td>
       </tr>{{end}}
       </tbody>
     </table>
     {{if eq (len .Reports) .Limit}}<p class="muted small">Showing the newest {{.Limit}}.</p>{{end}}
     {{end}}
-    <p class="muted small">Reports are deleted after 180 days, and when the reporting account is deleted.</p>
   </section>
 </main>
 </body>

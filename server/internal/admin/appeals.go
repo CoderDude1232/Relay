@@ -51,7 +51,7 @@ func (s *Server) handleAppeals(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	d := appealsData{PageHeader: header(sess, "appeals"), Filter: filter, Limit: reportListLimit}
+	d := appealsData{PageHeader: s.header(r.Context(), sess, "appeals"), Filter: filter, Limit: reportListLimit}
 	list, err := s.store.Appeals(ctx, status, reportListLimit)
 	if err != nil {
 		d.DBErr = true

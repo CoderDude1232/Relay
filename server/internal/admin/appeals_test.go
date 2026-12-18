@@ -23,6 +23,9 @@ func TestAppealApprove(t *testing.T) {
 	if !strings.Contains(page, "&lt;i&gt;bought it on eBay&lt;/i&gt;") || !strings.Contains(page, "2026-06") {
 		t.Fatal("the appeal isn't listed, or its message isn't escaped")
 	}
+	if !strings.Contains(page, `Reports <span class="badge">1</span>`) || !strings.Contains(page, `Appeals <span class="badge">2</span>`) {
+		t.Fatal("the nav doesn't show the open counts")
+	}
 	csrf := b.csrf("/appeals")
 	base := "/appeals/" + appealID + "/action/"
 	if status, _ := b.postJSON(base+"begin", map[string]string{"action": "approve", "reason": "", "csrf": csrf}); status != http.StatusBadRequest {

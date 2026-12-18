@@ -193,6 +193,13 @@ func TestBlockDevices(t *testing.T) {
 	if err != nil || dev.Suspended || dev.BanPending {
 		t.Fatalf("account touched: %+v, %v", dev, err)
 	}
+	// An approved review clears Apple's bit; the next token lets it back in.
+	_ = dc.SetBanned(context.Background(), "phone-e", false)
+	env.doJSON("GET", "/v1/keys/count", dave.authUser(), dave.password, nil, http.StatusForbidden, nil) // no token yet
+	env.withDevice("phone-e")
+	env.doJSON("GET", "/v1/keys/count", dave.authUser(), dave.password, nil, http.StatusOK, nil)
+	env.header = nil
+	env.doJSON("GET", "/v1/keys/count", dave.authUser(), dave.password, nil, http.StatusOK, nil)
 	if code, _ := env.adminBlockDevices(dave.accountID, 9); code != http.StatusNotFound {
 		t.Fatalf("unknown device = %d", code)
 	}
@@ -212,4 +219,38 @@ func TestBlockDevices(t *testing.T) {
 	// Another phone can still sign up.
 	env.withDevice("phone-g")
 	env.registerAs(uniqueUsername("blk"), "password-frank")
+}
+
+// An admin can undo a block: Apple's bit is cleared and the device is let
+// back in at once.
+func TestUnblockDevices(t *testing.T) {
+	env := newTestEnv(t)
+	dc := &fakeDeviceCheck{bits: map[string]bool{}}
+	env.api.SetDeviceCheck(dc, false)
+	env.withDevice("phone-h")
+	gina := env.registerAs(uniqueUsername("unb"), "password-gina")
+	env.doJSON("GET", "/v1/keys/count", gina.authUser(), gina.password, nil, http.StatusOK, nil)
+	env.adminBlockDevices(gina.accountID, 1)
+	env.doJSON("GET", "/v1/keys/count", gina.authUser(), gina.password, nil, http.StatusForbidden, nil)
+
+	body, _ := json.Marshal(map[string]any{"devices": []uint32{1}})
+	rec := httptest.NewRecorder()
+	env.api.AdminHandler(time.Now()).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/accounts/"+gina.accountID+"/unblock-devices", bytes.NewReader(body)))
+	var res DeviceUnblockResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &res)
+	if rec.Code != http.StatusOK || res.Cleared != 1 {
+		t.Fatalf("unblock = %d %+v", rec.Code, res)
+	}
+	if dc.banned("phone-h") {
+		t.Fatal("Apple's bit wasn't cleared")
+	}
+	env.doJSON("GET", "/v1/keys/count", gina.authUser(), gina.password, nil, http.StatusOK, nil)
+	env.header = nil
+	env.doJSON("GET", "/v1/keys/count", gina.authUser(), gina.password, nil, http.StatusOK, nil)
+
+	rec = httptest.NewRecorder()
+	env.api.AdminHandler(time.Now()).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/accounts/"+gina.accountID+"/unblock-devices", bytes.NewReader(body)))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unblocking an unblocked device = %d", rec.Code)
+	}
 }

@@ -5,8 +5,13 @@
 <body>
 {{template "topbar" .PageHeader}}
 <main>
-  <section class="wide">
-    <h2>Appeals from blocked iPhones</h2>
+  <div class="page-head">
+    <div>
+      <h1>Appeals</h1>
+      <p class="muted small">Review requests from blocked iPhones and iPads. Relay can't tell which account was banned on a phone; Apple gives only the month it was marked. A phone sold on was usually marked months before it asks.</p>
+    </div>
+  </div>
+  <section>
     <nav class="tabs">
       <a href="/appeals"{{if eq .Filter "open"}} aria-current="page"{{end}}>Open</a>
       <a href="/appeals?status=approved"{{if eq .Filter "approved"}} aria-current="page"{{end}}>Approved</a>
@@ -15,31 +20,32 @@
       <a href="/appeals?status=all"{{if eq .Filter "all"}} aria-current="page"{{end}}>All</a>
     </nav>
     {{if .DBErr}}<p class="error">Couldn't read the appeals.</p>{{end}}
-    {{if not .Appeals}}<p class="muted">Nothing here.</p>{{end}}
-    <p class="muted small">An appeal comes from the blocked iPhone itself. Relay can't tell which account was banned on it; Apple says only the month it was marked. A phone sold on is usually marked months before the appeal.</p>
-  </section>
-  {{range .Appeals}}
-  <section class="wide">
-    <dl class="left">
-      <dt>Asked</dt><dd>{{time .CreatedAt}}</dd>
-      <dt>Marked by Apple</dt><dd>{{if .BanMonth}}{{.BanMonth}}{{else}}<span class="muted">unknown</span>{{end}}</dd>
-      <dt>Status</dt><dd>{{.Status}}{{if .DecidedAt}} · {{time .DecidedAt}}{{end}}</dd>
-    </dl>
-    {{if .Message}}<blockquote>{{.Message}}</blockquote>{{else}}<p class="muted">No message.</p>{{end}}
-    {{if eq .Status "open"}}
-    <form class="account-actions" data-base="/appeals/{{.ID}}/action/" data-csrf="{{$.CSRF}}">
-      <label for="reason-{{.ID}}">Reason</label>
-      <textarea id="reason-{{.ID}}" name="reason" rows="2" maxlength="500" required placeholder="e.g. bought second-hand, receipt shown"></textarea>
-      <div class="row">
-        <button type="button" data-action="approve"
-          data-confirm="Unblock this iPhone? Anyone holding it can make a Relay account on it again.">Unblock iPhone</button>
-        <button type="button" data-action="decline" class="secondary">Decline</button>
+    {{if not .Appeals}}<p class="empty">Nothing here.</p>{{end}}
+    {{range .Appeals}}
+    <div class="card appeal">
+      <div class="appeal-meta">
+        {{template "pill" .Status}}
+        <span>Asked {{time .CreatedAt}}</span>
+        <span>Marked by Apple {{if .BanMonth}}{{.BanMonth}}{{else}}at an unknown time{{end}}</span>
+        {{if .DecidedAt}}<span>Decided {{time .DecidedAt}}</span>{{end}}
       </div>
-      <p class="message" role="status"></p>
-    </form>
+      {{if .Message}}<blockquote>{{.Message}}</blockquote>{{else}}<p class="muted">No message.</p>{{end}}
+      {{if eq .Status "open"}}
+      <div class="row">
+        <button type="button" data-action="approve" data-base="/appeals/{{.ID}}/action/"
+          data-title="Unblock this iPhone?"
+          data-text="Apple's mark is cleared and Relay lets the phone back in. Anyone holding it can make a Relay account on it again. The banned account's email, number and sign-in stay banned."
+          data-confirm="Unblock with passkey">Unblock iPhone…</button>
+        <button type="button" class="ghost" data-action="decline" data-base="/appeals/{{.ID}}/action/"
+          data-title="Decline this request?"
+          data-text="The phone stays blocked. It can ask again later."
+          data-confirm="Decline with passkey">Decline…</button>
+      </div>
+      {{end}}
+    </div>
     {{end}}
   </section>
-  {{end}}
+  {{template "action-dialog" .CSRF}}
 </main>
 </body>
 </html>

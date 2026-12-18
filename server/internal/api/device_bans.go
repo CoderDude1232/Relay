@@ -131,6 +131,12 @@ func (s *Server) checkDeviceToken(w http.ResponseWriter, r *http.Request, dev *s
 			} else if _, err := s.store.MarkDeviceBanned(dev.AccountID, dev.DeviceID); err != nil {
 				slog.Warn("devicecheck: couldn't record a blocked device", "err", privlog.Error(err))
 			}
+		} else if banned, err := s.deviceCheck.Banned(ctx, token); err == nil && !banned {
+			// Apple's bit is clear again: only an approved review does
+			// that, so the device is let back in.
+			if err := s.store.UnblockDevice(dev.AccountID, dev.DeviceID); err == nil {
+				return false
+			}
 		}
 		httpError(w, http.StatusForbidden, errDeviceNotAllowed)
 		return true
@@ -239,6 +245,63 @@ func (s *Server) handleAdminBlockDevices(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		res.Pending++
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(res)
+}
+
+// DeviceUnblockResult is the admin socket's answer to unblocking devices.
+type DeviceUnblockResult struct {
+	// Cleared: Apple's bit cleared with the device's newest token.
+	Cleared int `json:"cleared"`
+	// Unconfirmed: let back in by the relay, but Apple's bit couldn't be
+	// cleared (no token, or Apple refused it); the phone stays refused
+	// wherever it sends a token until a review clears it.
+	Unconfirmed int `json:"unconfirmed"`
+}
+
+// handleAdminUnblockDevices undoes a block: POST
+// /accounts/{id}/unblock-devices {"devices": [1, 2]}.
+func (s *Server) handleAdminUnblockDevices(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !adminAccountIDPattern.MatchString(id) {
+		httpError(w, http.StatusBadRequest, "bad account id")
+		return
+	}
+	var req struct {
+		Devices []uint32 `json:"devices"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req); err != nil || len(req.Devices) == 0 || len(req.Devices) > 64 {
+		httpError(w, http.StatusBadRequest, "devices required")
+		return
+	}
+	devices, err := s.store.BlockedDevices(id, req.Devices)
+	if err != nil {
+		slog.Error("admin socket: reading blocked devices failed", "err", privlog.Error(err))
+		httpError(w, http.StatusInternalServerError, "failed")
+		return
+	}
+	if len(devices) == 0 {
+		httpError(w, http.StatusNotFound, "no such blocked devices")
+		return
+	}
+	var res DeviceUnblockResult
+	for _, d := range devices {
+		cleared := false
+		if s.deviceCheck != nil && d.Token != "" && d.Marked {
+			ctx, cancel := context.WithTimeout(r.Context(), deviceCheckTimeout)
+			cleared = s.deviceCheck.SetBanned(ctx, d.Token, false) == nil
+			cancel()
+		}
+		if err := s.store.UnblockDevice(id, d.DeviceID); err != nil {
+			httpError(w, http.StatusInternalServerError, "failed")
+			return
+		}
+		if cleared || !d.Marked {
+			res.Cleared++
+		} else {
+			res.Unconfirmed++
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(res)

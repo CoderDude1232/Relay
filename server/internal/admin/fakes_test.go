@@ -133,7 +133,7 @@ func (m *memStore) Enroll(_ context.Context, token []byte, p Passkey) error {
 
 func (m *memStore) Totals(context.Context) (Totals, error) {
 	return Totals{Accounts: 12, Devices: 20, Queued: 3, OldestQueuedMs: time.Now().Add(-2 * time.Hour).UnixMilli(),
-		Reports: 1, DatabaseBytes: 50 << 20}, nil
+		Reports: 1, OpenReports: 1, OpenAppeals: 2, DatabaseBytes: 50 << 20}, nil
 }
 
 func (m *memStore) SignupsByDay(context.Context) (map[int64]int64, error) {
@@ -317,4 +317,23 @@ func (f *fakeAccounts) BlockDevices(_ context.Context, accountID string, devices
 		}
 	}
 	return fmt.Sprintf("%d marked with Apple", len(devices)), nil
+}
+
+func (f *fakeAccounts) UnblockDevices(_ context.Context, accountID string, devices []uint32) (string, error) {
+	if f.fail {
+		return "", errors.New("relayd down")
+	}
+	f.calls = append(f.calls, fmt.Sprintf("unblock_devices %s %v", accountID, devices))
+	m := f.store
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, d := range m.devices[accountID] {
+		for _, id := range devices {
+			if d.DeviceID == id {
+				m.devices[accountID][i].Marked = false
+				m.devices[accountID][i].BlockPending = false
+			}
+		}
+	}
+	return fmt.Sprintf("%d unblocked", len(devices)), nil
 }

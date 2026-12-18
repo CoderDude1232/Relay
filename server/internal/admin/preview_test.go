@@ -16,8 +16,12 @@ func TestWritePreview(t *testing.T) {
 		t.Skip("set ADMIN_PREVIEW_DIR to write page previews")
 	}
 	css, _ := webFS.ReadFile("web/static/admin.css")
+	wa, _ := webFS.ReadFile("web/static/webauthn.js")
+	actions, _ := webFS.ReadFile("web/static/actions.js")
 	inline := func(page string) string {
-		return strings.Replace(page, `<link rel="stylesheet" href="/static/admin.css">`, "<style>"+string(css)+"</style>", 1)
+		page = strings.Replace(page, `<link rel="stylesheet" href="/static/admin.css">`, "<style>"+string(css)+"</style>", 1)
+		page = strings.Replace(page, `<script src="/static/webauthn.js" defer></script>`, "<script>"+string(wa)+"</script>", 1)
+		return strings.Replace(page, `<script src="/static/actions.js" defer></script>`, "<script defer>window.addEventListener('DOMContentLoaded',()=>{"+string(actions)+"})</script>", 1)
 	}
 	h := newHarness(t)
 	b := h.browser(admin1)
@@ -30,9 +34,22 @@ func TestWritePreview(t *testing.T) {
 	h.addReport()
 	_, reports := b.do(http.MethodGet, "/reports", nil, "")
 	_, report := b.do(http.MethodGet, "/reports/"+reportID, nil, "")
+	h.store.mu.Lock()
+	h.store.devices = map[string][]ReportDevice{reportedID: {
+		{DeviceID: 1, AddedAt: 1765000000000, TokenAt: 1797590000000},
+		{DeviceID: 2, AddedAt: 1790000000000},
+		{DeviceID: 3, AddedAt: 1796000000000, TokenAt: 1797590000000, Marked: true},
+	}}
+	h.store.appeals = []Appeal{
+		{ID: appealID, Status: AppealOpen, CreatedAt: 1797590000000, Message: "I bought this iPhone second-hand last week and Relay says it can't be used.", BanMonth: "2026-06"},
+		{ID: "9a7b5c3d-1e2f-4a5b-8c6d-7e8f90a1b2c4", Status: AppealRedeemed, CreatedAt: 1797500000000, DecidedAt: 1797510000000, BanMonth: "2026-12"},
+	}
+	h.store.mu.Unlock()
+	_, report = b.do(http.MethodGet, "/reports/"+reportID, nil, "")
+	_, appeals := b.do(http.MethodGet, "/appeals?status=all", nil, "")
 	_, content := b.postForm("/reports/"+reportID+"/content", url.Values{"csrf": {b.csrf("/reports/" + reportID)}})
 	for name, page := range map[string]string{"dashboard.html": dash, "login.html": login, "enroll.html": enroll,
-		"reports.html": reports, "report.html": report, "report-content.html": content} {
+		"reports.html": reports, "report.html": report, "report-content.html": content, "appeals.html": appeals} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(inline(page)), 0o644); err != nil {
 			t.Fatal(err)
 		}

@@ -27,6 +27,8 @@ type AccountActions interface {
 	AccountAction(ctx context.Context, accountID, action string) (note string, err error)
 	// BlockDevices blocks some of an account's devices, leaving the account.
 	BlockDevices(ctx context.Context, accountID string, devices []uint32) (note string, err error)
+	// UnblockDevices undoes a block.
+	UnblockDevices(ctx context.Context, accountID string, devices []uint32) (note string, err error)
 	// AppealAction approves or declines a banned iPhone's appeal.
 	AppealAction(ctx context.Context, appealID, action string) (note string, err error)
 }
@@ -68,23 +70,11 @@ func (s *SocketStatus) Status(ctx context.Context) (*api.AdminStatus, error) {
 
 // BlockDevices asks relayd to block some of an account's devices.
 func (s *SocketStatus) BlockDevices(ctx context.Context, accountID string, devices []uint32) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	payload, _ := json.Marshal(map[string]any{"devices": devices})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://relayd/accounts/"+url.PathEscape(accountID)+"/block-devices", bytes.NewReader(payload))
+	status, body, err := s.devicesCall(ctx, accountID, "block-devices", devices)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	client := *s.client
-	client.Timeout = 0
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<12))
-	switch resp.StatusCode {
+	switch status {
 	case http.StatusOK:
 		var res api.DeviceBlockResult
 		if err := json.Unmarshal(body, &res); err != nil {
@@ -98,8 +88,52 @@ func (s *SocketStatus) BlockDevices(ctx context.Context, accountID string, devic
 	case http.StatusNotFound:
 		return "", errNotFound
 	default:
-		return "", fmt.Errorf("relayd block-devices: %s", resp.Status)
+		return "", fmt.Errorf("relayd block-devices: %d", status)
 	}
+}
+
+// UnblockDevices asks relayd to undo a block.
+func (s *SocketStatus) UnblockDevices(ctx context.Context, accountID string, devices []uint32) (string, error) {
+	status, body, err := s.devicesCall(ctx, accountID, "unblock-devices", devices)
+	if err != nil {
+		return "", err
+	}
+	switch status {
+	case http.StatusOK:
+		var res api.DeviceUnblockResult
+		if err := json.Unmarshal(body, &res); err != nil {
+			return "", fmt.Errorf("relayd unblock-devices: %w", err)
+		}
+		note := fmt.Sprintf("%d unblocked", res.Cleared)
+		if res.Unconfirmed > 0 {
+			note += fmt.Sprintf(", %d let back in but Apple's mark couldn't be cleared (the phone can ask for a review)", res.Unconfirmed)
+		}
+		return note, nil
+	case http.StatusNotFound:
+		return "", errNotFound
+	default:
+		return "", fmt.Errorf("relayd unblock-devices: %d", status)
+	}
+}
+
+func (s *SocketStatus) devicesCall(ctx context.Context, accountID, op string, devices []uint32) (int, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	payload, _ := json.Marshal(map[string]any{"devices": devices})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://relayd/accounts/"+url.PathEscape(accountID)+"/"+op, bytes.NewReader(payload))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := *s.client
+	client.Timeout = 0
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<12))
+	return resp.StatusCode, body, nil
 }
 
 // AppealAction asks relayd to approve or decline an appeal.

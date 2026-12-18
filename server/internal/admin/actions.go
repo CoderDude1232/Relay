@@ -28,7 +28,8 @@ var actionAudit = map[string]string{
 	"delete":    ActionAccountDeleted,
 	"ban":       ActionAccountBanned,
 	// Block some of the account's devices and leave the account alone.
-	"block_devices": ActionDevicesBlocked,
+	"block_devices":   ActionDevicesBlocked,
+	"unblock_devices": ActionDevicesUnblocked,
 }
 
 // actionAllowed is whether action makes sense for the report's account now.
@@ -43,7 +44,7 @@ func actionAllowed(rep *Report, action string) bool {
 		return rep.ReportedSuspendedAt != 0
 	case "delete":
 		return true
-	case "ban", "block_devices":
+	case "ban", "block_devices", "unblock_devices":
 		return rep.ReportedBanPendingAt == 0
 	}
 	return false
@@ -129,8 +130,8 @@ func (s *Server) handleActionBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var devices []uint32
-	if req.Action == "block_devices" {
-		if devices, ok = s.blockableDevices(w, ctx, rep.ReportedAccount, req.Devices); !ok {
+	if deviceAction(req.Action) {
+		if devices, ok = s.chosenDevices(w, ctx, rep.ReportedAccount, req.Devices, req.Action == "unblock_devices"); !ok {
 			return
 		}
 	}
@@ -221,8 +222,8 @@ func (s *Server) handleActionFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	label := accountLabel(rep.ReportedUsername, rep.ReportedAccount)
-	if a.action == "block_devices" {
-		if _, ok := s.blockableDevices(w, ctx, a.account, a.devices); !ok {
+	if deviceAction(a.action) {
+		if _, ok := s.chosenDevices(w, ctx, a.account, a.devices, a.action == "unblock_devices"); !ok {
 			return
 		}
 		label += ", devices " + deviceList(a.devices)
@@ -233,9 +234,12 @@ func (s *Server) handleActionFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var note string
-	if a.action == "block_devices" {
+	switch a.action {
+	case "block_devices":
 		note, err = s.accounts.BlockDevices(ctx, a.account, a.devices)
-	} else {
+	case "unblock_devices":
+		note, err = s.accounts.UnblockDevices(ctx, a.account, a.devices)
+	default:
 		note, err = s.accounts.AccountAction(ctx, a.account, a.action)
 	}
 	if err != nil {
@@ -290,9 +294,13 @@ func (s *Server) adminUserFor(ctx context.Context, email string) (*adminUser, er
 	return u, nil
 }
 
-// blockableDevices checks the chosen devices belong to the account and
-// aren't blocked yet. Answers itself when not.
-func (s *Server) blockableDevices(w http.ResponseWriter, ctx context.Context, accountID string, chosen []uint32) ([]uint32, bool) {
+func deviceAction(action string) bool {
+	return action == "block_devices" || action == "unblock_devices"
+}
+
+// chosenDevices checks the chosen devices belong to the account and are
+// blocked (wantBlocked) or not. Answers itself when not.
+func (s *Server) chosenDevices(w http.ResponseWriter, ctx context.Context, accountID string, chosen []uint32, wantBlocked bool) ([]uint32, bool) {
 	if len(chosen) == 0 {
 		jsonError(w, http.StatusBadRequest, "Choose at least one device.")
 		return nil, false
@@ -304,13 +312,13 @@ func (s *Server) blockableDevices(w http.ResponseWriter, ctx context.Context, ac
 	}
 	open := map[uint32]bool{}
 	for _, d := range devices {
-		open[d.DeviceID] = !d.Blocked()
+		open[d.DeviceID] = d.Blocked() == wantBlocked
 	}
 	seen := map[uint32]bool{}
 	var out []uint32
 	for _, id := range chosen {
 		if !open[id] {
-			jsonError(w, http.StatusConflict, "That device is gone or already blocked. Reload the page.")
+			jsonError(w, http.StatusConflict, "That device is gone or has changed. Reload the page.")
 			return nil, false
 		}
 		if !seen[id] {

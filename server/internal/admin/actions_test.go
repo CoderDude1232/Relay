@@ -68,7 +68,7 @@ func TestSuspendNeedsReasonCSRFAndPasskey(t *testing.T) {
 		t.Fatalf("audit = %+v", last)
 	}
 	_, page := b.do(http.MethodGet, "/reports/"+reportID, nil, "")
-	if !strings.Contains(page, "Suspended since") || !strings.Contains(page, `data-action="unsuspend"`) {
+	if !strings.Contains(page, `pill warn">Suspended`) || !strings.Contains(page, `data-action="unsuspend"`) {
 		t.Fatal("the report page doesn't show the suspension")
 	}
 	if status, _ := b.act(key, "unsuspend", "appeal accepted", csrf); status != http.StatusOK {
@@ -104,7 +104,7 @@ func TestDeleteAccountAction(t *testing.T) {
 		t.Fatal("delete not audited")
 	}
 	_, page := b.do(http.MethodGet, "/reports/"+reportID, nil, "")
-	if !strings.Contains(page, "has been deleted") || strings.Contains(page, `data-action=`) {
+	if !strings.Contains(page, "no longer exists") || strings.Contains(page, `data-action=`) {
 		t.Fatal("a deleted account still offers actions")
 	}
 	if status, _ := b.act(key, "suspend", "x", csrf); status != http.StatusConflict {
@@ -162,7 +162,7 @@ func TestBanAction(t *testing.T) {
 		t.Fatalf("audit = %v", actions[len(actions)-2:])
 	}
 	_, page := b.do(http.MethodGet, "/reports/"+reportID, nil, "")
-	if !strings.Contains(page, "Being banned since") || !strings.Contains(page, `data-action="delete"`) || strings.Contains(page, `data-action="ban"`) {
+	if !strings.Contains(page, `pill bad">Being banned`) || !strings.Contains(page, `data-action="delete"`) || strings.Contains(page, `data-action="ban"`) {
 		t.Fatal("the report page doesn't show the ban in progress")
 	}
 	if status, _ := b.act(key, "ban", "again", csrf); status != http.StatusConflict {
@@ -183,8 +183,9 @@ func TestBlockDevices(t *testing.T) {
 	}}
 	h.store.mu.Unlock()
 	_, page := b.do(http.MethodGet, "/reports/"+reportID, nil, "")
-	if !strings.Contains(page, `value="1"`) || !strings.Contains(page, `value="2"`) || strings.Contains(page, `value="3"`) {
-		t.Fatal("the device list should offer devices 1 and 2 only")
+	if !strings.Contains(page, `data-action="block_devices" data-devices="1"`) || !strings.Contains(page, `data-action="block_devices" data-devices="2"`) ||
+		!strings.Contains(page, `data-action="unblock_devices" data-devices="3"`) {
+		t.Fatal("devices 1 and 2 should offer Block and device 3 Unblock")
 	}
 	csrf := b.csrf("/reports/" + reportID)
 	base := "/reports/" + reportID + "/action/"
@@ -215,7 +216,22 @@ func TestBlockDevices(t *testing.T) {
 		t.Fatalf("audit = %v", actions[len(actions)-2:])
 	}
 	_, page = b.do(http.MethodGet, "/reports/"+reportID, nil, "")
-	if strings.Contains(page, `value="2"`) || !strings.Contains(page, "Active.") {
+	if !strings.Contains(page, `data-action="unblock_devices" data-devices="2"`) || !strings.Contains(page, `pill good">Active`) {
 		t.Fatal("device 2 should be blocked and the account still active")
+	}
+
+	// And unblocked again.
+	status, options = b.postJSON(base+"begin", map[string]any{"action": "unblock_devices", "reason": "mistake", "csrf": csrf, "devices": []uint32{2}})
+	if status != http.StatusOK {
+		t.Fatalf("unblock begin = %d %v", status, options)
+	}
+	if status, body := b.postJSON(base+"finish", key.get(options)); status != http.StatusOK {
+		t.Fatalf("unblock finish = %d %v", status, body)
+	}
+	if last := h.accounts.calls[len(h.accounts.calls)-1]; last != "unblock_devices "+reportedID+" [2]" {
+		t.Fatalf("relayd call = %v", last)
+	}
+	if status, _ := b.postJSON(base+"begin", map[string]any{"action": "unblock_devices", "reason": "x", "csrf": csrf, "devices": []uint32{1}}); status != http.StatusConflict {
+		t.Fatalf("unblocking an active device = %d", status)
 	}
 }
