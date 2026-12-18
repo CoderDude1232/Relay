@@ -45,6 +45,12 @@ public enum RelayAPIError: Error, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
+        case .http(403, RelayDeviceCheck.accountSuspended):
+            return "This account has been suspended."
+        case .http(403, RelayDeviceCheck.deviceNotAllowed):
+            return "This iPhone can't be used with Relay."
+        case .http(403, "not allowed"):
+            return "That email, phone number or sign-in can't be used for a Relay account."
         case .http(let status, let message):
             return message.isEmpty ? "Server error (HTTP \(status))." : message
         case .rateLimited:
@@ -1276,6 +1282,12 @@ public struct RelayAPIClient: Sendable {
     }
 
     private func sendOnce(_ request: URLRequest, authenticated: Bool) async throws -> (Data, Int) {
+        var request = request
+        if request.url?.host() == baseURL.host(),
+           let token = await RelayDeviceCheck.shared.token(
+               forPath: request.url?.path(percentEncoded: false) ?? "", authenticated: authenticated) {
+            request.setValue(token, forHTTPHeaderField: RelayDeviceCheck.headerName)
+        }
         guard authenticated else {
             var anonymous = request
             anonymous.setValue(nil, forHTTPHeaderField: "Authorization")
@@ -1356,6 +1368,7 @@ public struct RelayAPIClient: Sendable {
                 let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
                 throw RelayAPIError.rateLimited(message: message, retryAfter: retryAfter)
             }
+            RelayDeviceCheck.noteRefusal(status: http.statusCode, message: message)
             throw RelayAPIError.http(status: http.statusCode, message: message)
         }
         return (data, http.statusCode)

@@ -155,6 +155,19 @@ struct ContentView: View {
                     }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: RelayDeviceCheck.restricted)) { note in
+            guard let reason = note.userInfo?["reason"] as? String,
+                  let restriction = AccountRestriction(reason: reason) else { return }
+            Task { @MainActor in
+                // A banned iPhone outranks a suspension.
+                if model.accountRestriction != .deviceBanned { model.accountRestriction = restriction }
+            }
+        }
+        .fullScreenCover(isPresented: Binding(get: { model.accountRestriction != nil }, set: { _ in })) {
+            if let restriction = model.accountRestriction {
+                AccountRestrictedView(restriction: restriction)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             switch AppSwitcherPrivacy.mode {
             case .everything:

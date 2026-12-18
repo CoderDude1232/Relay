@@ -39,6 +39,7 @@ struct RelayApp: App {
                     if !SpotlightIndexer.isEnabled { SpotlightIndexer.deindexAll() }
                     // Decrypted media left behind by a killed session.
                     TempMediaFiles.sweep()
+                    DeviceCheckTokens.install()
                     appDelegate.model = model
                     // A notification tap may have arrived before the model was wired.
                     if let id = appDelegate.coldStartConversationId {

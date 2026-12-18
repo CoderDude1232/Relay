@@ -62,6 +62,9 @@ final class AppModel {
     /// the user chooses to delete it, because that frame isn't signed by the
     /// account and only an identity-signed remote wipe may erase data.
     var removedFromAccount = false
+    /// Set when the relay says the account is suspended or this iPhone is
+    /// banned; ContentView covers the app with AccountRestrictedView.
+    var accountRestriction: AccountRestriction?
 
     /// A new device about to join an account asks the user to confirm it.
     struct LinkConfirmation: Identifiable {
