@@ -66,7 +66,9 @@ END $$`,
      WHERE created_at >= (extract(epoch FROM now()) * 1000)::bigint - 30::bigint * 86400000
      GROUP BY 1`,
 	// The report queue: no report text or messages, only sizes. Usernames are the
-	// accounts' current ones ('' once an account is deleted).
+	// accounts' current ones ('' once an account is deleted); the reported
+	// account's suspension and ban times are 0 when it isn't suspended or
+	// being banned; unmarked devices are those a ban hasn't marked yet.
 	`CREATE OR REPLACE VIEW admin_reports AS
     SELECT r.id, r.reason, r.status, r.created_at,
            r.reported_account, coalesce(a.username, '') AS reported_username,
@@ -75,7 +77,11 @@ END $$`,
              WHERE x.reported_account = r.reported_account
                AND x.created_at >= (extract(epoch FROM now()) * 1000)::bigint - 30::bigint * 86400000) AS reported_30d,
            char_length(r.details) AS details_chars,
-           jsonb_array_length(r.messages::jsonb) AS message_count
+           jsonb_array_length(r.messages::jsonb) AS message_count,
+           coalesce(a.suspended_at, 0) AS reported_suspended_at,
+           coalesce(a.ban_pending_at, 0) AS reported_ban_pending_at,
+           (SELECT count(*) FROM devices d
+             WHERE d.account_id = r.reported_account AND NOT d.device_check_marked) AS reported_unmarked_devices
       FROM reports r
       LEFT JOIN accounts a ON a.id = r.reported_account
       LEFT JOIN accounts b ON b.id = r.reporter_account`,

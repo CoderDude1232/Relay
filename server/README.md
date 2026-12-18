@@ -36,7 +36,11 @@ falls back to plaintext). For a remote DB use `sslmode=verify-full`.
 | `-history-min-free` | `2147483648` (2 GiB) | Free bytes to keep on the `-history-dir` filesystem. Below it, new segments go to `-history-remote-url`. |
 | `-history-remote-url` | (none) | historyd base URL, e.g. `https://turn.relaymsg.app:9479`. Empty = no failover (a full local disk means `507`). |
 | `-history-remote-secret-file` | (none) | File holding the secret shared with historyd (≥ 32 bytes, e.g. `openssl rand -hex 32`). Required with `-history-remote-url`. |
-| `-admin-socket` | (none) | Unix socket for relayadmin's read-only `GET /status` (see *Admin panel*). Empty = off. Never on the public listener. |
+| `-admin-socket` | (none) | Unix socket for relayadmin: `GET /status` and the account actions (see *Admin panel*). Empty = off. Never on the public listener. |
+| `-devicecheck-key` | (none) | Path to a `.p8` key with DeviceCheck enabled; turns on device bans (see *Bans*). Team id = `-apns-team-id`. |
+| `-devicecheck-key-id` | (none) | That key's id. |
+| `-devicecheck-allow-development` | false | Also read DeviceCheck tokens from Xcode-installed builds (tried after production). |
+| `-require-device-check` | false | Refuse sign-up and sign-in without a readable token (`403 "device check required; update Relay"` / `"device check failed"`). Only once every build in use sends one. |
 | `-admin-socket-group` | (none) | Group given read/write on `-admin-socket` (mode `0660`), normally `relayadmin`. Empty = relayd's own group. |
 
 HTTP server limits: 10 s to read request headers, 16 KiB max headers, 120 s
@@ -108,6 +112,40 @@ Regenerate Go code after editing the protos:
 ```
 
 ## Authentication
+
+**Suspended accounts.** While an admin has suspended an account, every
+authenticated request from it (REST and the WebSocket upgrade) gets
+`403 {"error":"account suspended"}`, except `DELETE /v1/accounts/me` with
+the step-up routes it may need (`POST /v1/accounts/me/two-step/challenge`,
+`…/two-step/verify`, `…/account-password/evaluate`), `DELETE
+/v1/devices/{id}` and `PUT /v1/devices/auth-key`. Suspending closes the
+account's sockets (close reason `account suspended`). Mail to the account
+still queues. A sender certificate it already holds keeps working for
+sealed sends until it expires.
+
+**Bans.** When an admin bans an account (`POST /accounts/{id}/ban` on the
+admin socket → `200 {deleted, pending}`), relayd suspends it, records its
+email token, phone token, identity link and Supabase user id in
+`banned_identifiers` (as SHA-256(kind ‖ 0 ‖ value)), and sets DeviceCheck
+bit0 on every device using the newest token that device sent. Once every
+device is marked the account is deleted; until then it stays suspended and
+each remaining device is marked on its next request that carries a token.
+A database trigger refuses any account write that sets a banned
+identifier: `403 {"error":"not allowed"}`.
+
+The app sends `Relay-Device-Check: <DCDevice token, base64>` on sign-up and
+sign-in requests (`POST /v1/accounts`, `/v1/accounts/oauth`,
+`/v1/accounts/recover`, `/v1/accounts/password-reset`,
+`/v1/accounts/two-step`, `/v1/accounts/recovery-key/signin`,
+`/v1/email/code`, `/v1/email/verify`, `/v1/identity/apple`,
+`/v1/identity/google`, `/v1/phone/start`, `/v1/phone/signin`,
+`/v1/phone/signup`, `/v1/passkeys/login`, `/v1/passkeys/signup/options`,
+`/v1/passkeys/signup`, `/v1/provisioning-sessions`) and now and then on an
+authenticated request, where relayd keeps it as that device's newest
+token. A device whose bit0 is set gets `403 {"error":"device not allowed"}`
+on all of those. Without a header the request is let through (unless
+`-require-device-check`); if Apple doesn't answer, it's let through and
+logged.
 
 Authenticated endpoints use **Relay-Sig v2** per-request signatures:
 
@@ -1210,7 +1248,8 @@ Design: `docs/ADMIN_PANEL.md`. A separate binary, run as its own user, that
 listens on `127.0.0.1:8090` and is reached only through a Cloudflare Tunnel to
 `admin.relaymsg.app` behind Cloudflare Access. Stage 1 is a read-only health
 page; stage 2 adds the abuse-report queue, whose only write is a report's
-status.
+status; stage 3 adds suspending, unsuspending and deleting a reported
+account.
 
 - **Sign-in.** Every request needs a valid Cloudflare Access JWT
   (`Cf-Access-Jwt-Assertion`: RS256, the team's issuer, the application's
@@ -1242,12 +1281,27 @@ status.
   (CSRF) shows the note and forwarded messages; `POST /reports/{id}/status`
   (CSRF) sets the status. `reports.status` (`open` by default, CHECK-limited
   to the three values) is the only column the panel can write.
+- **Account actions** (stage 3) act only on a report's reported account:
+  suspend, unsuspend, delete, and delete-and-ban (see *Bans*; its outcome
+  is logged as `account_ban_result`). `POST /reports/{id}/action/begin`
+  `{action, reason (1–500 chars), csrf}` → passkey options for the admin's
+  own passkeys (UV required), bound to that action, report and session;
+  `POST /reports/{id}/action/finish` (the assertion) checks the tap, writes
+  `account_suspended` / `account_unsuspended` / `account_deleted` (target =
+  account id, detail = account, report, passkey and reason), then asks
+  relayd over the socket; if relayd fails, `account_action_failed` follows.
+  No audit entry, no action. A failed tap counts toward the sign-in
+  lockout. The panel's database role still can't write `accounts`: relayd
+  does it, at `POST /accounts/{id}/suspend|unsuspend|delete` on the admin
+  socket (`204`, `404` no such account, `400` bad id). Delete is the same
+  path as `DELETE /v1/accounts/me`.
 - **Data.** relayadmin connects as the `relayadmin` Postgres role
   (`deploy/relayadmin.sql`): `SELECT` on the views `admin_totals` (counts of
   accounts, devices, queued envelopes, reports and open reports; oldest
   queued time; database size), `admin_signups_by_day` (new accounts per day,
   30 days), `admin_reports` (the queue: no text) and `admin_report_content`
-  (a report's details and messages); `SELECT (id, status)` and `UPDATE
+  (a report's details and messages; `admin_reports` also gives the reported
+  account's `suspended_at`); `SELECT (id, status)` and `UPDATE
   (status)` on `reports`; plus its
   own tables `admin_audit` (insert/select), `admin_passkeys` and
   `admin_enroll_tokens`. relayd creates these at startup and never uses

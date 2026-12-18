@@ -32,11 +32,22 @@ type session struct {
 
 // ceremony is a WebAuthn registration or login waiting for its second half.
 type ceremony struct {
-	data    webauthn.SessionData
-	email   string
-	token   []byte // enrolment only
-	name    string // enrolment only
+	data  webauthn.SessionData
+	email string
+	token []byte // enrolment only
+	name  string // enrolment only
+	// An account action waiting for its passkey tap: what, to whom, why,
+	// and the session (by its CSRF token) that asked.
+	action  *pendingAction
 	expires time.Time
+}
+
+type pendingAction struct {
+	report  string
+	account string
+	action  string
+	reason  string
+	csrf    string
 }
 
 type sessionStore struct {

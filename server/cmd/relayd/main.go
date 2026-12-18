@@ -27,6 +27,7 @@ import (
 	"github.com/relayapp/relay-server/internal/apns"
 	"github.com/relayapp/relay-server/internal/appattest"
 	"github.com/relayapp/relay-server/internal/blob"
+	"github.com/relayapp/relay-server/internal/devicecheck"
 	"github.com/relayapp/relay-server/internal/fcm"
 	"github.com/relayapp/relay-server/internal/history"
 	"github.com/relayapp/relay-server/internal/hub"
@@ -196,6 +197,10 @@ func main() {
 	phoneDailyCap := flag.Int("phone-daily-cap", 30, "most phone-number codes texted per day, across all accounts")
 	appAttestOff := flag.Bool("phone-signin-without-app-attest", false, "DEVELOPMENT ONLY: let new devices request phone sign-in codes without App Attest (the simulator has none)")
 	appAttestDev := flag.Bool("app-attest-allow-development", false, "accept App Attest keys from development (Xcode-installed) builds as well as TestFlight and App Store builds")
+	deviceCheckKey := flag.String("devicecheck-key", "", "path to a .p8 key with DeviceCheck enabled (enables device bans)")
+	deviceCheckKeyID := flag.String("devicecheck-key-id", "", "the DeviceCheck key's id")
+	deviceCheckDev := flag.Bool("devicecheck-allow-development", false, "also read DeviceCheck tokens from development (Xcode-installed) builds")
+	requireDeviceCheck := flag.Bool("require-device-check", false, "refuse sign-up and sign-in without a readable DeviceCheck token; only once every build in use sends one")
 	supabaseServiceKeyFile := flag.String("supabase-service-key-file", "", "path to a file holding the Supabase service-role key (enables deleting the Supabase auth user on account deletion)")
 	sealedKey := flag.String("sealed-sender-trust-key", "", "path to the sealed-sender trust-root private key (hex, 32 bytes); generated if absent, enables GET /v1/certificate/delivery")
 	oprfKey := flag.String("oprf-key", "", "path to the blinded-discovery OPRF secret key (hex ristretto255 scalar); generated if absent, enables /v1/directory/*")
@@ -345,6 +350,15 @@ func main() {
 			apiServer.SetPhoneSignInWithoutAppAttest(true)
 			slog.Warn("phone sign-in codes don't require App Attest (development only)")
 		}
+	}
+	if *deviceCheckKey != "" {
+		c, err := devicecheck.New(*deviceCheckKey, *deviceCheckKeyID, *apnsTeamID, *deviceCheckDev)
+		if err != nil {
+			slog.Error("devicecheck", "err", err)
+			os.Exit(1)
+		}
+		apiServer.SetDeviceCheck(c, *requireDeviceCheck)
+		slog.Info("device bans enabled (DeviceCheck)", "development", *deviceCheckDev, "required", *requireDeviceCheck)
 	}
 	if *cfTURNKeyID != "" {
 		token, err := os.ReadFile(*cfTURNTokenFile)

@@ -1,4 +1,6 @@
 {{template "head" "Report"}}
+<script src="/static/webauthn.js" defer></script>
+<script src="/static/actions.js" defer></script>
 </head>
 <body>
 {{template "topbar" .PageHeader}}
@@ -9,7 +11,8 @@
     <h2>Report: {{.Reason}}</h2>
     <dl class="left">
       <dt>Filed</dt><dd>{{time .CreatedAt}}</dd>
-      <dt>Reported account</dt><dd><code>{{account .ReportedUsername .ReportedAccount}}</code></dd>
+      <dt>Reported account</dt><dd><code>{{account .ReportedUsername .ReportedAccount}}</code>
+        {{if .ReportedDeleted}}{{else if .ReportedSuspendedAt}} <span class="warn">suspended {{time .ReportedSuspendedAt}}</span>{{end}}</dd>
       <dt>Reports against it, 30 days</dt><dd{{if ge .Reported30d 3}} class="warn"{{end}}>{{.Reported30d}}</dd>
       <dt>Reported by</dt><dd><code>{{account .ReporterUsername .ReporterAccount}}</code></dd>
       <dt>Status</dt><dd>{{.Status}}</dd>
@@ -44,7 +47,39 @@
       {{if ne .Status "dismissed"}}<button type="submit" name="status" value="dismissed" class="secondary">Dismiss</button>{{end}}
       {{if ne .Status "open"}}<button type="submit" name="status" value="open" class="secondary">Reopen</button>{{end}}
     </form>
-    <p class="muted small">Suspending or deleting an account comes in stage 3.</p>
+  </section>
+
+  <section class="wide">
+    <h2>Reported account</h2>
+    {{if .ReportedDeleted}}
+    <p class="muted">This account has been deleted.</p>
+    {{else}}
+    {{if .ReportedBanPendingAt}}
+    <p class="warn">Being banned since {{time .ReportedBanPendingAt}}. Its email, phone number and sign-in are blocked from new accounts.
+      {{.ReportedUnmarkedDevices}} device{{if ne .ReportedUnmarkedDevices 1}}s haven't{{else}} hasn't{{end}} been marked yet: each is marked the next time it connects, and the account is deleted once all are. Delete it now to stop waiting; unmarked devices then stay unmarked.</p>
+    {{else}}
+    <p>{{if .ReportedSuspendedAt}}Suspended since {{time .ReportedSuspendedAt}}. It can't sign in, send or receive until it's unsuspended.{{else}}Active.{{end}}</p>
+    {{end}}
+    <p class="muted small">Each action needs a reason and your passkey, and goes in the audit log.</p>
+    <form id="account-actions" data-report="{{.ID}}" data-csrf="{{$.CSRF}}">
+      <label for="reason">Reason</label>
+      <textarea id="reason" name="reason" rows="2" maxlength="500" required placeholder="e.g. repeated harassment, 4 reports"></textarea>
+      <div class="row">
+        {{if .ReportedBanPendingAt}}
+        <button type="button" data-action="delete" class="danger"
+          data-confirm="Delete {{account .ReportedUsername .ReportedAccount}} now? Devices not yet marked stay unmarked. This can't be undone.">Delete now</button>
+        {{else}}
+        {{if .ReportedSuspendedAt}}<button type="button" data-action="unsuspend" class="secondary">Unsuspend</button>
+        {{else}}<button type="button" data-action="suspend">Suspend</button>{{end}}
+        <button type="button" data-action="delete" class="danger"
+          data-confirm="Delete {{account .ReportedUsername .ReportedAccount}}? Their account, devices, keys and queued messages are erased. They can sign up again. This can't be undone.">Delete account</button>
+        <button type="button" data-action="ban" class="danger"
+          data-confirm="Delete and ban {{account .ReportedUsername .ReportedAccount}}? Their iPhones are marked with Apple so Relay won't sign up or in on them again, even after reinstalling, and their email, phone number and sign-in can't make a new account. This can't be undone from the panel.">Delete and ban</button>
+        {{end}}
+      </div>
+      <p id="action-message" class="message" role="status"></p>
+    </form>
+    {{end}}
   </section>
   {{end}}
 </main>

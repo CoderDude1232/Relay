@@ -111,8 +111,9 @@ func serve(args []string) error {
 	}
 	defer db.Close()
 
+	relayd := admin.NewSocketStatus(*socket)
 	panel, err := admin.New(admin.Config{
-		Origin: *origin, Identity: identity, Store: db, Status: admin.NewSocketStatus(*socket),
+		Origin: *origin, Identity: identity, Store: db, Status: relayd, Accounts: relayd,
 	})
 	if err != nil {
 		return err

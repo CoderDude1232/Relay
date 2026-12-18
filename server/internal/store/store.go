@@ -553,6 +553,9 @@ CREATE TABLE IF NOT EXISTS group_invites (
 		// until a device first says, so each device's older local choice can
 		// still be adopted account-wide.
 		`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS history_backup_enabled BOOLEAN`,
+		// Suspended by an admin (relayadmin, over relayd's admin socket): unix
+		// ms, 0 = not suspended. While set, authenticated requests are refused.
+		`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS suspended_at BIGINT NOT NULL DEFAULT 0`,
 		// App Attest keys (store/twostep.go), not tied to any account.
 		`CREATE TABLE IF NOT EXISTS app_attest_keys (
     key_id     BYTEA PRIMARY KEY,
@@ -611,6 +614,9 @@ CREATE TABLE IF NOT EXISTS group_invites (
 		if err := s.migrationExec(ctx, stmt); err != nil {
 			return err
 		}
+	}
+	if err := s.migrateBans(ctx); err != nil {
+		return err
 	}
 	if err := s.migrateAdmin(ctx); err != nil {
 		return err
@@ -702,6 +708,10 @@ type Device struct {
 	AuthPublicKey  []byte
 	Name           string
 	CreatedAt      int64
+	// Suspended is set when an admin has suspended the account, BanPending
+	// when it's also being banned (filled by Authenticate and DeviceByID only).
+	Suspended  bool
+	BanPending bool
 }
 
 // CreateAccount registers a new account and its primary device (device 1).
@@ -1605,8 +1615,10 @@ func (s *Store) Authenticate(accountID string, deviceID uint32, password string)
 	var regID uint32
 	var mailboxID string
 	var authPublicKey []byte
-	err := s.db.QueryRow(ctx, `SELECT password_hash, registration_id, COALESCE(mailbox_id, ''), auth_public_key FROM devices WHERE account_id = $1 AND device_id = $2`,
-		accountID, deviceID).Scan(&hash, &regID, &mailboxID, &authPublicKey)
+	var suspendedAt, banPendingAt int64
+	err := s.db.QueryRow(ctx, `SELECT d.password_hash, d.registration_id, COALESCE(d.mailbox_id, ''), d.auth_public_key, a.suspended_at, a.ban_pending_at
+		FROM devices d JOIN accounts a ON a.id = d.account_id WHERE d.account_id = $1 AND d.device_id = $2`,
+		accountID, deviceID).Scan(&hash, &regID, &mailboxID, &authPublicKey, &suspendedAt, &banPendingAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrAuthFailed
 	}
@@ -1616,7 +1628,8 @@ func (s *Store) Authenticate(accountID string, deviceID uint32, password string)
 	if bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil {
 		return nil, ErrAuthFailed
 	}
-	return &Device{AccountID: accountID, DeviceID: deviceID, MailboxID: mailboxID, RegistrationID: regID, AuthPublicKey: authPublicKey}, nil
+	return &Device{AccountID: accountID, DeviceID: deviceID, MailboxID: mailboxID, RegistrationID: regID, AuthPublicKey: authPublicKey,
+		Suspended: suspendedAt != 0, BanPending: banPendingAt != 0}, nil
 }
 
 // DeviceByID returns the device row without checking a password, for
@@ -1626,15 +1639,31 @@ func (s *Store) DeviceByID(accountID string, deviceID uint32) (*Device, error) {
 	var regID uint32
 	var mailboxID string
 	var authPublicKey []byte
-	err := s.db.QueryRow(ctx, `SELECT registration_id, COALESCE(mailbox_id, ''), auth_public_key FROM devices WHERE account_id = $1 AND device_id = $2`,
-		accountID, deviceID).Scan(&regID, &mailboxID, &authPublicKey)
+	var suspendedAt, banPendingAt int64
+	err := s.db.QueryRow(ctx, `SELECT d.registration_id, COALESCE(d.mailbox_id, ''), d.auth_public_key, a.suspended_at, a.ban_pending_at
+		FROM devices d JOIN accounts a ON a.id = d.account_id WHERE d.account_id = $1 AND d.device_id = $2`,
+		accountID, deviceID).Scan(&regID, &mailboxID, &authPublicKey, &suspendedAt, &banPendingAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrAuthFailed
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &Device{AccountID: accountID, DeviceID: deviceID, MailboxID: mailboxID, RegistrationID: regID, AuthPublicKey: authPublicKey}, nil
+	return &Device{AccountID: accountID, DeviceID: deviceID, MailboxID: mailboxID, RegistrationID: regID, AuthPublicKey: authPublicKey,
+		Suspended: suspendedAt != 0, BanPending: banPendingAt != 0}, nil
+}
+
+// SetAccountSuspended suspends the account (at = unix ms) or lifts the
+// suspension (at = 0). ErrNotFound if there's no such account.
+func (s *Store) SetAccountSuspended(accountID string, at int64) error {
+	tag, err := s.db.Exec(context.Background(), `UPDATE accounts SET suspended_at = $1 WHERE id = $2`, at, accountID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) DeviceListVersion(accountID string) (int64, error) {

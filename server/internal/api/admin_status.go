@@ -2,7 +2,8 @@ package api
 
 // The admin status page (cmd/relayadmin) reads these numbers from relayd over
 // a Unix socket that is never on the public listener. They are counts and
-// health only: nothing here names an account, a device or an address.
+// health only: nothing here names an account, a device or an address. The
+// same socket carries the panel's account actions (admin_accounts.go).
 
 import (
 	"encoding/json"
@@ -80,8 +81,8 @@ func (s *Server) AdminStatus(startedAt time.Time) AdminStatus {
 	return st
 }
 
-// AdminHandler serves GET /status for the admin socket. It must never be
-// mounted on the public listener.
+// AdminHandler serves the admin socket: GET /status and the account actions.
+// It must never be mounted on the public listener.
 func (s *Server) AdminHandler(startedAt time.Time) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
@@ -89,6 +90,7 @@ func (s *Server) AdminHandler(startedAt time.Time) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(s.AdminStatus(startedAt))
 	})
+	s.mountAdminAccountRoutes(mux)
 	return mux
 }
 

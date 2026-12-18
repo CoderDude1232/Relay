@@ -1,0 +1,160 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/relayapp/relay-server/internal/devicecheck"
+)
+
+// fakeDeviceCheck keeps bit0 per token; a token is a device here.
+type fakeDeviceCheck struct {
+	mu   sync.Mutex
+	bits map[string]bool
+	down bool
+}
+
+func (f *fakeDeviceCheck) Banned(_ context.Context, token string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.down {
+		return false, context.DeadlineExceeded
+	}
+	if token == "garbage" {
+		return false, devicecheck.ErrBadToken
+	}
+	return f.bits[token], nil
+}
+
+func (f *fakeDeviceCheck) SetBanned(_ context.Context, token string, banned bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.down {
+		return context.DeadlineExceeded
+	}
+	f.bits[token] = banned
+	return nil
+}
+
+func (f *fakeDeviceCheck) banned(token string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.bits[token]
+}
+
+func (env *testEnv) adminBan(accountID string) BanResult {
+	env.t.Helper()
+	rec := httptest.NewRecorder()
+	env.api.AdminHandler(time.Now()).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/accounts/"+accountID+"/ban", nil))
+	if rec.Code != http.StatusOK {
+		env.t.Fatalf("ban = %d %s", rec.Code, rec.Body)
+	}
+	var res BanResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &res)
+	return res
+}
+
+func (env *testEnv) withDevice(token string) {
+	env.header = map[string]string{deviceCheckHeader: token}
+}
+
+// A device that sent a token is marked when its account is banned, the
+// account is deleted, and the phone can't sign up again; another phone can.
+func TestBanMarksTheDevice(t *testing.T) {
+	env := newTestEnv(t)
+	dc := &fakeDeviceCheck{bits: map[string]bool{}}
+	env.api.SetDeviceCheck(dc, false)
+
+	env.withDevice("phone-a")
+	alice := env.registerAs(uniqueUsername("ban"), "password-alice")
+	env.doJSON("GET", "/v1/keys/count", alice.authUser(), alice.password, nil, http.StatusOK, nil)
+
+	if res := env.adminBan(alice.accountID); !res.Deleted || res.Pending != 0 {
+		t.Fatalf("ban = %+v, want deleted", res)
+	}
+	if !dc.banned("phone-a") {
+		t.Fatal("the device wasn't marked")
+	}
+	env.doJSON("GET", "/v1/keys/count", alice.authUser(), alice.password, nil, http.StatusUnauthorized, nil)
+
+	// Reinstalled: same phone, new account.
+	var e struct {
+		Error string `json:"error"`
+	}
+	env.doJSON("POST", "/v1/accounts", "", "", map[string]string{"username": uniqueUsername("again"), "password": "password-again"},
+		http.StatusForbidden, &e)
+	if e.Error != errDeviceNotAllowed {
+		t.Fatalf("error = %q", e.Error)
+	}
+	env.withDevice("phone-b")
+	env.registerAs(uniqueUsername("other"), "password-other")
+	// Older builds send no token and still get in (until -require-device-check).
+	env.header = nil
+	env.registerAs(uniqueUsername("old"), "password-old")
+}
+
+// A device with no token yet is marked on its next request that carries
+// one; then the account is deleted.
+func TestBanPendingUntilTheDeviceReturns(t *testing.T) {
+	env := newTestEnv(t)
+	dc := &fakeDeviceCheck{bits: map[string]bool{}}
+	env.api.SetDeviceCheck(dc, false)
+	env.header = nil
+	bob := env.registerAs(uniqueUsername("pend"), "password-bob")
+
+	if res := env.adminBan(bob.accountID); res.Deleted || res.Pending != 1 {
+		t.Fatalf("ban = %+v, want 1 pending", res)
+	}
+	// Suspended meanwhile.
+	env.doJSON("GET", "/v1/keys/count", bob.authUser(), bob.password, nil, http.StatusForbidden, nil)
+
+	env.withDevice("phone-c")
+	env.doJSON("GET", "/v1/keys/count", bob.authUser(), bob.password, nil, http.StatusForbidden, nil)
+	if !dc.banned("phone-c") {
+		t.Fatal("the device wasn't marked when it came back")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if exists, _ := env.api.store.AccountExists(bob.accountID); !exists {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the account wasn't deleted after its last device was marked")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// A banned phone can't use an account it was already signed in to.
+func TestBannedDeviceOnAnotherAccount(t *testing.T) {
+	env := newTestEnv(t)
+	dc := &fakeDeviceCheck{bits: map[string]bool{"phone-d": true}}
+	env.api.SetDeviceCheck(dc, false)
+	carol := env.registerAs(uniqueUsername("other"), "password-carol")
+	env.withDevice("phone-d")
+	env.doJSON("GET", "/v1/keys/count", carol.authUser(), carol.password, nil, http.StatusForbidden, nil)
+	env.header = nil
+	env.doJSON("GET", "/v1/keys/count", carol.authUser(), carol.password, nil, http.StatusOK, nil)
+}
+
+func TestDeviceGateFailsOpenAndRequire(t *testing.T) {
+	env := newTestEnv(t)
+	dc := &fakeDeviceCheck{bits: map[string]bool{}, down: true}
+	env.api.SetDeviceCheck(dc, false)
+	env.withDevice("phone-e")
+	env.registerAs(uniqueUsername("down"), "password-down") // Apple unreachable: let through
+
+	dc.down = false
+	env.api.SetDeviceCheck(dc, true)
+	env.header = nil
+	env.doJSON("POST", "/v1/accounts", "", "", map[string]string{"username": uniqueUsername("req"), "password": "password-req"}, http.StatusForbidden, nil)
+	env.withDevice("garbage")
+	env.doJSON("POST", "/v1/accounts", "", "", map[string]string{"username": uniqueUsername("req"), "password": "password-req"}, http.StatusForbidden, nil)
+	env.withDevice("phone-f")
+	env.registerAs(uniqueUsername("req"), "password-req")
+}

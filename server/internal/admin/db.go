@@ -63,7 +63,17 @@ type Report struct {
 	Reported30d  int64
 	DetailsChars int64
 	MessageCount int64
+	// ReportedSuspendedAt is when the reported account was suspended (unix
+	// ms), 0 if it isn't.
+	ReportedSuspendedAt int64
+	// ReportedBanPendingAt is when a ban of the reported account began (0 if
+	// none); ReportedUnmarkedDevices counts its devices not yet marked.
+	ReportedBanPendingAt    int64
+	ReportedUnmarkedDevices int64
 }
+
+// ReportedDeleted is whether the reported account no longer exists.
+func (r *Report) ReportedDeleted() bool { return r.ReportedUsername == "" }
 
 // ReportContent is the plaintext a reporter sent.
 type ReportContent struct {
@@ -280,12 +290,14 @@ func (d *DB) SignupsByDay(ctx context.Context) (map[int64]int64, error) {
 }
 
 const reportColumns = `id, reason, status, created_at, reported_account, reported_username,
-	reporter_account, reporter_username, reported_30d, details_chars, message_count`
+	reporter_account, reporter_username, reported_30d, details_chars, message_count, reported_suspended_at,
+	reported_ban_pending_at, reported_unmarked_devices`
 
 func scanReport(row pgx.Row) (*Report, error) {
 	var r Report
 	err := row.Scan(&r.ID, &r.Reason, &r.Status, &r.CreatedAt, &r.ReportedAccount, &r.ReportedUsername,
-		&r.ReporterAccount, &r.ReporterUsername, &r.Reported30d, &r.DetailsChars, &r.MessageCount)
+		&r.ReporterAccount, &r.ReporterUsername, &r.Reported30d, &r.DetailsChars, &r.MessageCount, &r.ReportedSuspendedAt,
+		&r.ReportedBanPendingAt, &r.ReportedUnmarkedDevices)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}

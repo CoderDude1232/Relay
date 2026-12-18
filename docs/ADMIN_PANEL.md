@@ -1,6 +1,6 @@
 # Admin panel: design
 
-Status: stages 1 and 2 deployed 2026-12-18. Nothing here changes the wire
+Status: stages 1 and 2 deployed 2026-12-18; stage 3a and the relay side of 3b built. Nothing here changes the wire
 format or the app until the stage that says so. Operational detail:
 `server/README.md`, "Admin panel".
 
@@ -31,8 +31,9 @@ below the relay's. It can't, by design and by database grants:
   memory, hashed, for rate limits), and the panel records none.
 
 If the panel is fully compromised, the worst outcome should be: the
-attacker reads aggregate stats and abuse reports, and suspends or deletes
-accounts until it's noticed. It can't read anyone's messages or impersonate
+attacker reads aggregate stats and abuse reports, and suspends, deletes or
+bans accounts until it's noticed (each needs a passkey tap, so it needs the
+admin's passkey too, not just a stolen session). It can't read anyone's messages or impersonate
 them.
 
 ## Shape
@@ -144,22 +145,81 @@ the newest 20 audit entries and whether the chain is intact.
 
 ### Stage 3: actions
 
-Each one needs a passkey tap, a typed reason, and goes into the audit log.
-relayadmin doesn't write these itself: it calls relayd on the admin socket,
-so the existing delete logic, socket closing and broadcasts are reused.
+Each action needs a fresh passkey tap (not just the session), a typed
+reason, and goes into the audit log before it runs. relayadmin doesn't write
+accounts itself: it asks relayd over the admin socket (new `POST` routes
+there), so the existing delete logic, socket closing and broadcasts are
+reused and the panel's database role still can't touch `accounts`.
 
-- **Suspend / unsuspend an account.** New `accounts.suspended_at` column.
-  While suspended, relayd answers authenticated requests and the WebSocket
-  upgrade with `403 "account suspended"`, closes its sockets, and won't mint
-  sender certificates, invites or TURN credentials. The app needs a
-  "This account has been suspended" screen (app work, its own stage).
+Built in three parts, with a check-in after each: **3a** suspend and delete
+(relayd and panel), **3b** bans that survive a reinstall, **3c** the app's
+screens.
+
+#### 3a: suspend, unsuspend, delete — built
+
+- **Suspend / unsuspend.** New `accounts.suspended_at`. While suspended,
+  relayd answers authenticated requests and the WebSocket upgrade with
+  `403 {"error": "account suspended"}`, closes the account's sockets, and
+  won't mint sender certificates, send tokens, invites or TURN credentials.
+  Envelopes to the account still queue (it may be unsuspended).
   **Limitation:** sealed sends carry no sender identity, so a sender
   certificate the account already holds keeps working until it expires (7
-  days). Recipients can still block it. Cutting that off sooner would mean
-  certificate revocation, which is a separate design.
-- **Delete an account.** Runs the same path as `DELETE /v1/accounts/me`.
-  The username enters the usual 7-day cooldown.
-- **Release a reserved or squatted username**, if it comes up.
+  days). Recipients can still block it.
+- **Delete.** The same path as `DELETE /v1/accounts/me`. The username enters
+  the usual 7-day cooldown. Reports against the account are kept (180 days).
+- **Release a reserved or squatted username**, if it comes up (not built).
+- As built: actions are offered only on a report, against its reported
+  account, so even a hijacked panel can't pick an arbitrary account. The
+  passkey tap is bound to one action, report and session and can't be
+  replayed. A suspended account can still delete itself (with any step-up)
+  and sign a device out; everything else gets `403 "account suspended"`.
+
+#### 3b: bans that survive deleting the app — relay side built
+
+"Delete and ban" deletes the account and stops the same iPhone, phone
+number, email or Apple/Google sign-in from making a new one. Deleting and
+reinstalling Relay doesn't get around it; a different iPhone *and* new
+identifiers do.
+
+- **The iPhone: Apple DeviceCheck.** Apple keeps two bits per physical
+  device for our developer team; they stay set until we reset them, through
+  app deletion and erasing the phone. bit0 = banned; bit1 unused.
+  - The app attaches a fresh DeviceCheck token (`Relay-Device-Check`
+    header) to every request that creates an account, signs in or links a
+    device, and sends one at most daily on an authenticated request so the
+    relay holds a token under a day old for each device (`devices`
+    column, overwritten each time; tokens are ephemeral and identify
+    nothing to us).
+  - On ban, relayd sets bit0 for every device of the account that has a
+    stored token. A device without one (offline for a day) is marked on its
+    next request: the account is suspended first and deleted only once
+    every device is marked, or when the admin chooses "delete now".
+  - Every sign-up, sign-in and device-link path asks Apple for the bits;
+    bit0 → `403 {"error": "device not allowed"}`.
+  - Requests without a token (older builds, scripts) are accepted until
+    `-require-device-check` is turned on, once every build in use sends one.
+  - If Apple's service doesn't answer, relayd lets the request through and
+    logs it (an outage there shouldn't stop every sign-up).
+  - **Unban (not built yet):** the app's "can't use Relay" screen has a
+    "Request a review" button that sends a fresh token with the request;
+    clearing the bit needs that token (e.g. a phone sold to someone else).
+  - As built: the "ban" action goes through relayd's admin socket like the
+    others. Identifier bans are enforced by a trigger on `accounts`, so
+    every write that sets an email, phone, identity link or Supabase id is
+    covered. A device that never sent a token can't be marked; "Delete now"
+    ends the wait.
+- **Identifiers.** On ban, the account's phone-number token, email token
+  and Apple/Google subject are copied to `banned_identifiers` (the same
+  keyed hashes the relay already stores, never the number or address).
+  Sign-up, adding a number or email, and OAuth sign-in reject a banned one.
+- **Needs:** an Apple key with DeviceCheck enabled (Certificates, IDs &
+  Profiles → Keys), stored on the API box like the APNs key. The privacy
+  policy says banned devices are marked with Apple's DeviceCheck.
+
+#### 3c: the app
+
+"This account has been suspended" and "This iPhone can't use Relay"
+screens, the DeviceCheck header, and the daily token refresh.
 
 Not planned: anything in "What it must never be able to do".
 
@@ -210,5 +270,6 @@ write access to `accounts`.
    passkeys, and probably a read-only role until stage 3 is settled.
 2. Which identity provider backs Access (and so enforces the security-key
    requirement)?
-3. Should a suspension be visible to the account's contacts, or only to the
-   suspended user?
+3. ~~Should a suspension be visible to the account's contacts?~~ Only to the
+   suspended user, for now: messages to it still queue, and contacts see
+   nothing different.

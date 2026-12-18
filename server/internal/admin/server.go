@@ -1,7 +1,8 @@
 // Package admin is relayadmin's web panel (docs/ADMIN_PANEL.md): Cloudflare
 // Access in front, its own passkey sign-in, an audit log of every sign-in,
-// a read-only health page and the abuse-report queue. It holds no keys and
-// can't reach users.
+// a read-only health page, the abuse-report queue, and suspending or
+// deleting a reported account (each behind its own passkey tap). It holds no
+// keys and can't reach users.
 package admin
 
 import (
@@ -35,6 +36,8 @@ type Config struct {
 	Identity Identity
 	Store    Store
 	Status   StatusSource
+	// Accounts carries out account actions; nil turns them off.
+	Accounts AccountActions
 	Now      func() time.Time
 }
 
@@ -45,6 +48,7 @@ type Server struct {
 	identity Identity
 	store    Store
 	status   StatusSource
+	accounts AccountActions
 	now      func() time.Time
 	wa       *webauthn.WebAuthn
 	sessions *sessionStore
@@ -89,7 +93,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	return &Server{
 		origin: cfg.Origin, secure: u.Scheme == "https",
-		identity: cfg.Identity, store: cfg.Store, status: cfg.Status, now: now,
+		identity: cfg.Identity, store: cfg.Store, status: cfg.Status, accounts: cfg.Accounts, now: now,
 		wa: wa, sessions: newSessionStore(now), pages: pages,
 		static: http.StripPrefix("/static/", http.FileServerFS(static)),
 	}, nil
@@ -111,6 +115,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /reports/{id}", s.handleReport)
 	mux.HandleFunc("POST /reports/{id}/content", s.handleReportContent)
 	mux.HandleFunc("POST /reports/{id}/status", s.handleReportStatus)
+	mux.HandleFunc("POST /reports/{id}/action/begin", s.handleActionBegin)
+	mux.HandleFunc("POST /reports/{id}/action/finish", s.handleActionFinish)
 	return s.secureHeaders(s.requireIdentity(mux))
 }
 

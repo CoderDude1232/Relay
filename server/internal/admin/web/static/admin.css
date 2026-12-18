@@ -100,3 +100,12 @@ blockquote {
   overflow-wrap: anywhere;
 }
 form.row { display: flex; gap: .75rem; flex-wrap: wrap; }
+
+/* Account actions */
+#account-actions label { display: block; font-size: .85rem; color: var(--muted); margin-bottom: .3rem; }
+#account-actions textarea {
+  width: 100%; box-sizing: border-box; font: inherit; color: var(--text);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: .5rem .6rem; resize: vertical;
+}
+#account-actions .row { display: flex; gap: .6rem; margin-top: .7rem; }
+button.danger { background: transparent; color: var(--bad); border: 1px solid currentColor; padding: .4rem .8rem; }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/relayapp/relay-server/internal/api"
@@ -15,6 +16,13 @@ import (
 // StatusSource reports relayd's live numbers.
 type StatusSource interface {
 	Status(ctx context.Context) (*api.AdminStatus, error)
+}
+
+// AccountActions carries out account actions in relayd: action is one of
+// "suspend", "unsuspend", "delete" or "ban". The note says how a ban went.
+// errNotFound when relayd has no such account.
+type AccountActions interface {
+	AccountAction(ctx context.Context, accountID, action string) (note string, err error)
 }
 
 // SocketStatus asks relayd over its admin socket (relayd -admin-socket).
@@ -50,4 +58,48 @@ func (s *SocketStatus) Status(ctx context.Context) (*api.AdminStatus, error) {
 		return nil, err
 	}
 	return &st, nil
+}
+
+func banNote(res api.BanResult) string {
+	switch {
+	case res.Deleted:
+		return "every device marked; account deleted"
+	case res.Pending == 1:
+		return "1 device not marked yet; deleted once it is"
+	default:
+		return fmt.Sprintf("%d devices not marked yet; deleted once they are", res.Pending)
+	}
+}
+
+// AccountAction asks relayd to suspend, unsuspend or delete an account.
+// Deleting can take a while (history blobs), so it gets a longer timeout.
+func (s *SocketStatus) AccountAction(ctx context.Context, accountID, action string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://relayd/accounts/"+url.PathEscape(accountID)+"/"+action, nil)
+	if err != nil {
+		return "", err
+	}
+	client := *s.client
+	client.Timeout = 0 // the context bounds it
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<12))
+	switch resp.StatusCode {
+	case http.StatusNoContent:
+		return "", nil
+	case http.StatusOK: // a ban
+		var res api.BanResult
+		if err := json.Unmarshal(body, &res); err != nil {
+			return "", fmt.Errorf("relayd %s: %w", action, err)
+		}
+		return banNote(res), nil
+	case http.StatusNotFound:
+		return "", errNotFound
+	default:
+		return "", fmt.Errorf("relayd %s: %s", action, resp.Status)
+	}
 }

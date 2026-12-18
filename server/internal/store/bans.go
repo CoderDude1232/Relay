@@ -1,0 +1,163 @@
+package store
+
+// Bans (docs/ADMIN_PANEL.md, stage 3b). A ban suspends the account, records
+// its identifiers so they can't make a new account, and marks each of its
+// iPhones with Apple DeviceCheck. The account is deleted once every device
+// is marked, or when an admin says so.
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// ErrIdentityBanned: an email, phone number or sign-in identity belongs to a
+// banned account. Any write that sets one on an account can return it (a
+// trigger enforces it), so the API maps it centrally.
+var ErrIdentityBanned = errors.New("store: identifier belongs to a banned account")
+
+const bannedSQLState = "RLBAN"
+
+// IsIdentityBanned reports whether err is ErrIdentityBanned or the trigger's
+// error underneath any wrapping.
+func IsIdentityBanned(err error) bool {
+	if errors.Is(err, ErrIdentityBanned) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == bannedSQLState
+}
+
+var banMigrations = []string{
+	// Each identifier is kept only as SHA-256(kind || 0 || value); the values
+	// are already keyed hashes (email, phone) or opaque ids.
+	`CREATE TABLE IF NOT EXISTS banned_identifiers (
+    kind      TEXT   NOT NULL,
+    hash      BYTEA  NOT NULL,
+    banned_at BIGINT NOT NULL,
+    PRIMARY KEY (kind, hash)
+)`,
+	`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS ban_pending_at BIGINT NOT NULL DEFAULT 0`,
+	// The newest DeviceCheck token a device sent, and whether its bit0 is set.
+	`ALTER TABLE devices ADD COLUMN IF NOT EXISTS device_check_token TEXT`,
+	`ALTER TABLE devices ADD COLUMN IF NOT EXISTS device_check_at BIGINT NOT NULL DEFAULT 0`,
+	`ALTER TABLE devices ADD COLUMN IF NOT EXISTS device_check_marked BOOLEAN NOT NULL DEFAULT FALSE`,
+	`CREATE OR REPLACE FUNCTION relay_banned_hash(kind TEXT, value BYTEA) RETURNS BYTEA
+    LANGUAGE sql IMMUTABLE AS $$ SELECT sha256(convert_to(kind, 'UTF8') || '\x00'::bytea || value) $$`,
+	`CREATE OR REPLACE FUNCTION relay_refuse_banned_identifiers() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+BEGIN
+    IF (NEW.email_token IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.email_token IS DISTINCT FROM OLD.email_token)
+          AND EXISTS (SELECT 1 FROM banned_identifiers WHERE kind = 'email' AND hash = relay_banned_hash('email', NEW.email_token)))
+    OR (NEW.phone_token IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.phone_token IS DISTINCT FROM OLD.phone_token)
+          AND EXISTS (SELECT 1 FROM banned_identifiers WHERE kind = 'phone' AND hash = relay_banned_hash('phone', NEW.phone_token)))
+    OR (NEW.identity_link IS NOT NULL AND NEW.identity_link <> '' AND (TG_OP = 'INSERT' OR NEW.identity_link IS DISTINCT FROM OLD.identity_link)
+          AND EXISTS (SELECT 1 FROM banned_identifiers WHERE kind = 'link' AND hash = relay_banned_hash('link', convert_to(NEW.identity_link, 'UTF8'))))
+    OR (NEW.supabase_user_id IS NOT NULL AND NEW.supabase_user_id <> '' AND (TG_OP = 'INSERT' OR NEW.supabase_user_id IS DISTINCT FROM OLD.supabase_user_id)
+          AND EXISTS (SELECT 1 FROM banned_identifiers WHERE kind = 'supabase' AND hash = relay_banned_hash('supabase', convert_to(NEW.supabase_user_id, 'UTF8'))))
+    THEN
+        RAISE EXCEPTION 'identifier belongs to a banned account' USING ERRCODE = '` + bannedSQLState + `';
+    END IF;
+    RETURN NEW;
+END $$`,
+	`DROP TRIGGER IF EXISTS accounts_refuse_banned ON accounts`,
+	`CREATE TRIGGER accounts_refuse_banned
+    BEFORE INSERT OR UPDATE OF email_token, phone_token, identity_link, supabase_user_id ON accounts
+    FOR EACH ROW EXECUTE FUNCTION relay_refuse_banned_identifiers()`,
+}
+
+func (s *Store) migrateBans(ctx context.Context) error {
+	for _, stmt := range banMigrations {
+		if err := s.migrationExec(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// BanDevice is one device of an account being banned.
+type BanDevice struct {
+	DeviceID uint32
+	Token    string // newest DeviceCheck token, "" if it never sent one
+	TokenAt  int64
+	Marked   bool
+}
+
+// BeginBan suspends the account (if it isn't already), marks the ban
+// pending, and records its identifiers as banned. Returns its devices.
+func (s *Store) BeginBan(accountID string) ([]BanDevice, error) {
+	ctx := context.Background()
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	now := time.Now().UnixMilli()
+	tag, err := tx.Exec(ctx, `UPDATE accounts SET ban_pending_at = $1,
+		suspended_at = CASE WHEN suspended_at = 0 THEN $1 ELSE suspended_at END WHERE id = $2`, now, accountID)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, ErrNotFound
+	}
+	for _, q := range []string{
+		`INSERT INTO banned_identifiers SELECT 'email', relay_banned_hash('email', email_token), $2 FROM accounts WHERE id = $1 AND email_token IS NOT NULL ON CONFLICT DO NOTHING`,
+		`INSERT INTO banned_identifiers SELECT 'phone', relay_banned_hash('phone', phone_token), $2 FROM accounts WHERE id = $1 AND phone_token IS NOT NULL ON CONFLICT DO NOTHING`,
+		`INSERT INTO banned_identifiers SELECT 'link', relay_banned_hash('link', convert_to(identity_link, 'UTF8')), $2 FROM accounts WHERE id = $1 AND identity_link <> '' ON CONFLICT DO NOTHING`,
+		`INSERT INTO banned_identifiers SELECT 'supabase', relay_banned_hash('supabase', convert_to(supabase_user_id, 'UTF8')), $2 FROM accounts WHERE id = $1 AND supabase_user_id <> '' ON CONFLICT DO NOTHING`,
+	} {
+		if _, err := tx.Exec(ctx, q, accountID, now); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := tx.Query(ctx, `SELECT device_id, COALESCE(device_check_token, ''), device_check_at, device_check_marked
+		FROM devices WHERE account_id = $1 ORDER BY device_id`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	devices, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (BanDevice, error) {
+		var d BanDevice
+		err := r.Scan(&d.DeviceID, &d.Token, &d.TokenAt, &d.Marked)
+		return d, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return devices, tx.Commit(ctx)
+}
+
+// SetDeviceCheckToken stores the newest DeviceCheck token a device sent.
+func (s *Store) SetDeviceCheckToken(accountID string, deviceID uint32, token string) error {
+	_, err := s.db.Exec(context.Background(), `UPDATE devices SET device_check_token = $1, device_check_at = $2
+		WHERE account_id = $3 AND device_id = $4`, token, time.Now().UnixMilli(), accountID, deviceID)
+	return err
+}
+
+// MarkDeviceBanned records that a device's bit0 is set and returns how many
+// of the account's devices still aren't marked.
+func (s *Store) MarkDeviceBanned(accountID string, deviceID uint32) (remaining int, err error) {
+	ctx := context.Background()
+	if _, err := s.db.Exec(ctx, `UPDATE devices SET device_check_marked = TRUE WHERE account_id = $1 AND device_id = $2`,
+		accountID, deviceID); err != nil {
+		return 0, err
+	}
+	err = s.db.QueryRow(ctx, `SELECT count(*) FROM devices WHERE account_id = $1 AND NOT device_check_marked`,
+		accountID).Scan(&remaining)
+	return remaining, err
+}
+
+// IdentifierBanned reports whether an identifier of kind ("email", "phone",
+// "link", "supabase") is banned, for answering before any work is done.
+func (s *Store) IdentifierBanned(kind string, value []byte) (bool, error) {
+	if len(value) == 0 {
+		return false, nil
+	}
+	var banned bool
+	err := s.db.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM banned_identifiers WHERE kind = $1 AND hash = relay_banned_hash($1, $2))`,
+		kind, value).Scan(&banned)
+	return banned, err
+}

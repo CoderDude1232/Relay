@@ -210,3 +210,41 @@ func (m *memStore) SetReportStatus(_ context.Context, id, status string) error {
 	return errNotFound
 }
 
+// fakeAccounts records account actions and mirrors them into the reports,
+// as relayd's database would.
+type fakeAccounts struct {
+	store *memStore
+	calls []string
+	fail  bool
+}
+
+func (f *fakeAccounts) AccountAction(_ context.Context, id, action string) (string, error) {
+	if f.fail {
+		return "", errors.New("relayd down")
+	}
+	f.calls = append(f.calls, action+" "+id)
+	m := f.store
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.reports {
+		if m.reports[i].ReportedAccount != id {
+			continue
+		}
+		switch action {
+		case "suspend":
+			m.reports[i].ReportedSuspendedAt = time.Now().UnixMilli()
+		case "unsuspend":
+			m.reports[i].ReportedSuspendedAt = 0
+		case "delete":
+			m.reports[i].ReportedUsername = ""
+		case "ban":
+			m.reports[i].ReportedSuspendedAt = time.Now().UnixMilli()
+			m.reports[i].ReportedBanPendingAt = time.Now().UnixMilli()
+			m.reports[i].ReportedUnmarkedDevices = 1
+		}
+	}
+	if action == "ban" {
+		return "1 device not marked yet; deleted once it is", nil
+	}
+	return "", nil
+}

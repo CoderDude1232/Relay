@@ -46,6 +46,10 @@ import (
 )
 
 type Server struct {
+	// deviceCheck reads and sets Apple DeviceCheck bits for device bans; nil
+	// when not configured (bans then cover identifiers only).
+	deviceCheck        DeviceChecker
+	requireDeviceCheck bool
 	// kt is the key transparency directory; nil when not configured.
 	kt             *kt.Directory
 	ktEndorsements []kt.Endorsement
@@ -380,9 +384,9 @@ func (s *Server) reindexAccount(accountID string) {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/accounts", s.handleCreateAccount)
-	mux.HandleFunc("POST /v1/accounts/oauth", s.handleOAuthAccount)
-	mux.HandleFunc("POST /v1/accounts/recover", s.handleRecoverAccount)
+	mux.HandleFunc("POST /v1/accounts", s.deviceGate(s.handleCreateAccount))
+	mux.HandleFunc("POST /v1/accounts/oauth", s.deviceGate(s.handleOAuthAccount))
+	mux.HandleFunc("POST /v1/accounts/recover", s.deviceGate(s.handleRecoverAccount))
 	mux.HandleFunc("POST /v1/accounts/demo-signin", s.handleDemoSignIn) // unauthenticated; review code
 	mux.HandleFunc("GET /v1/accounts/me/demo", s.auth(s.handleDemoStatus))
 	mux.HandleFunc("GET /v1/accounts/me/storage", s.auth(s.handleGetAccountStorage))
@@ -410,10 +414,10 @@ func (s *Server) Handler() http.Handler {
 	// encrypted payload the new device polls for. The path is not under
 	// /v1/devices/ because ServeMux rejects the {id} wildcard there as ambiguous
 	// with GET /v1/devices/{id}/auth-key.
-	mux.HandleFunc("POST /v1/provisioning-sessions", s.handleCreateProvisioningSession)     // unauthenticated (new device)
-	mux.HandleFunc("GET /v1/provisioning-sessions/{id}", s.handleFetchProvisioning)         // unauthenticated (new device polls)
-	mux.HandleFunc("PUT /v1/provisioning-sessions/{id}", s.auth(s.handleStoreProvisioning)) // primary stores ciphertext
-	mux.HandleFunc("POST /v1/devices/link", s.auth(s.stepUp(s.handleLinkDevice)))           // primary creates the device
+	mux.HandleFunc("POST /v1/provisioning-sessions", s.deviceGate(s.handleCreateProvisioningSession)) // unauthenticated (new device)
+	mux.HandleFunc("GET /v1/provisioning-sessions/{id}", s.handleFetchProvisioning)                   // unauthenticated (new device polls)
+	mux.HandleFunc("PUT /v1/provisioning-sessions/{id}", s.auth(s.handleStoreProvisioning))           // primary stores ciphertext
+	mux.HandleFunc("POST /v1/devices/link", s.auth(s.stepUp(s.handleLinkDevice)))                     // primary creates the device
 	mux.HandleFunc("GET /v1/devices", s.auth(s.handleListDevices))
 	mux.HandleFunc("DELETE /v1/devices/{id}", s.auth(s.handleRemoveDevice))               // step-up unless removing itself
 	mux.HandleFunc("PUT /v1/devices/auth-key", s.bootstrapAuth(s.handleSetDeviceAuthKey)) // the only route accepting HTTP Basic
@@ -436,13 +440,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/keys/{account}/envelope", s.handleGetEnvelopeKeys)      // unauthenticated by design (access-key capability)
 	mux.HandleFunc("GET /v1/usernames/{name}/available", s.handleUsernameAvailable) // unauthenticated, per-IP limited
 	mux.HandleFunc("PUT /v1/accounts/me/username", s.auth(s.handleUpdateUsername))
-	mux.HandleFunc("POST /v1/accounts/password-reset", s.handlePasswordReset) // unauthenticated; proof = fresh Supabase recovery session
+	mux.HandleFunc("POST /v1/accounts/password-reset", s.deviceGate(s.handlePasswordReset)) // unauthenticated; proof = fresh Supabase recovery session
 	mux.HandleFunc("PUT /v1/accounts/me/email", s.auth(s.stepUp(s.handleUpdateEmail)))
 	mux.HandleFunc("POST /v1/accounts/me/email/code", s.auth(s.stepUp(s.handleAccountEmailCode)))
-	mux.HandleFunc("POST /v1/email/code", s.handleEmailCode)           // unauthenticated: signs in or up
-	mux.HandleFunc("POST /v1/email/verify", s.handleEmailVerify)       // unauthenticated: the code is the proof
-	mux.HandleFunc("POST /v1/identity/apple", s.handleAppleIdentity)   // unauthenticated: Apple's signature is the proof
-	mux.HandleFunc("POST /v1/identity/google", s.handleGoogleIdentity) // unauthenticated: Google's signature is the proof
+	mux.HandleFunc("POST /v1/email/code", s.deviceGate(s.handleEmailCode))           // unauthenticated: signs in or up
+	mux.HandleFunc("POST /v1/email/verify", s.deviceGate(s.handleEmailVerify))       // unauthenticated: the code is the proof
+	mux.HandleFunc("POST /v1/identity/apple", s.deviceGate(s.handleAppleIdentity))   // unauthenticated: Apple's signature is the proof
+	mux.HandleFunc("POST /v1/identity/google", s.deviceGate(s.handleGoogleIdentity)) // unauthenticated: Google's signature is the proof
 	mux.HandleFunc("PUT /v1/accounts/me/discoverability", s.auth(s.handleSetDiscoverability))
 	mux.HandleFunc("GET /v1/accounts/me/phone", s.auth(s.handleGetPhone))
 	mux.HandleFunc("POST /v1/accounts/me/phone/start", s.auth(s.stepUp(s.handleStartPhone)))
@@ -457,14 +461,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/accounts/me/two-step/challenge", s.auth(s.handleStepUpChallenge))
 	mux.HandleFunc("POST /v1/accounts/me/two-step/verify", s.auth(s.handleStepUpVerify))
 	mux.HandleFunc("POST /v1/accounts/two-step/passkey-options", s.handleTwoStepPasskeyOptions) // unauthenticated: the ticket is the capability
-	mux.HandleFunc("POST /v1/accounts/two-step", s.handleCompleteTwoStep)                       // unauthenticated: the ticket is the capability
+	mux.HandleFunc("POST /v1/accounts/two-step", s.deviceGate(s.handleCompleteTwoStep))         // unauthenticated: the ticket is the capability
 	mux.HandleFunc("POST /v1/accounts/two-step/pin-evaluate", s.handleTwoStepPinEvaluate)       // unauthenticated: the ticket is the capability
 	mux.HandleFunc("POST /v1/accounts/me/account-password/evaluate", s.auth(s.handleAccountPasswordEvaluate))
-	mux.HandleFunc("POST /v1/app-attest/challenge", s.handleAppAttestChallenge) // unauthenticated, per-IP limited
-	mux.HandleFunc("POST /v1/app-attest/keys", s.handleAppAttestKey)            // unauthenticated, per-IP limited
-	mux.HandleFunc("POST /v1/phone/start", s.handlePhoneSignInStart)            // unauthenticated, App Attest + limits
-	mux.HandleFunc("POST /v1/phone/signin", s.handlePhoneSignIn)                // unauthenticated, per-number/IP limited
-	mux.HandleFunc("POST /v1/phone/signup", s.handlePhoneSignup)                // unauthenticated: the signup ticket is the capability
+	mux.HandleFunc("POST /v1/app-attest/challenge", s.handleAppAttestChallenge)    // unauthenticated, per-IP limited
+	mux.HandleFunc("POST /v1/app-attest/keys", s.handleAppAttestKey)               // unauthenticated, per-IP limited
+	mux.HandleFunc("POST /v1/phone/start", s.deviceGate(s.handlePhoneSignInStart)) // unauthenticated, App Attest + limits
+	mux.HandleFunc("POST /v1/phone/signin", s.deviceGate(s.handlePhoneSignIn))     // unauthenticated, per-number/IP limited
+	mux.HandleFunc("POST /v1/phone/signup", s.deviceGate(s.handlePhoneSignup))     // unauthenticated: the signup ticket is the capability
 	mux.HandleFunc("POST /v1/accounts/me/nuke", s.auth(s.handleNuke))
 	mux.HandleFunc("DELETE /v1/accounts/me", s.auth(s.stepUp(s.handleDeleteAccount)))
 	mux.HandleFunc("POST /v1/reports", s.auth(s.handleCreateReport))
@@ -473,16 +477,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/passkeys/register", s.auth(s.stepUp(s.handlePasskeyRegister)))
 	mux.HandleFunc("GET /v1/passkeys", s.auth(s.handleListPasskeys))
 	mux.HandleFunc("DELETE /v1/passkeys/{id}", s.auth(s.stepUp(s.handleDeletePasskey)))
-	mux.HandleFunc("POST /v1/passkeys/login/options", s.handlePasskeyLoginOptions)   // unauthenticated, per-IP limited
-	mux.HandleFunc("POST /v1/passkeys/login", s.handlePasskeyLogin)                  // unauthenticated, per-IP limited
-	mux.HandleFunc("POST /v1/passkeys/signup/options", s.handlePasskeySignupOptions) // unauthenticated, per-IP limited
-	mux.HandleFunc("POST /v1/passkeys/signup", s.handlePasskeySignup)                // unauthenticated, per-IP limited
+	mux.HandleFunc("POST /v1/passkeys/login/options", s.handlePasskeyLoginOptions)                 // unauthenticated, per-IP limited
+	mux.HandleFunc("POST /v1/passkeys/login", s.deviceGate(s.handlePasskeyLogin))                  // unauthenticated, per-IP limited
+	mux.HandleFunc("POST /v1/passkeys/signup/options", s.deviceGate(s.handlePasskeySignupOptions)) // unauthenticated, per-IP limited
+	mux.HandleFunc("POST /v1/passkeys/signup", s.deviceGate(s.handlePasskeySignup))                // unauthenticated, per-IP limited
 	mux.HandleFunc("GET /v1/accounts/me/sign-in-methods", s.auth(s.handleSignInMethods))
 	mux.HandleFunc("POST /v1/accounts/me/email/remove/options", s.auth(s.stepUp(s.handleRemoveEmailOptions)))
 	mux.HandleFunc("POST /v1/accounts/me/email/remove", s.auth(s.stepUp(s.handleRemoveEmail)))
 	mux.HandleFunc("PUT /v1/accounts/me/recovery-key", s.auth(s.stepUp(s.handleSetRecoveryKey)))
 	mux.HandleFunc("DELETE /v1/accounts/me/recovery-key", s.auth(s.stepUp(s.handleDeleteRecoveryKey)))
-	mux.HandleFunc("POST /v1/accounts/recovery-key/signin", s.handleRecoveryKeySignIn) // unauthenticated, per-IP limited
+	mux.HandleFunc("POST /v1/accounts/recovery-key/signin", s.deviceGate(s.handleRecoveryKeySignIn)) // unauthenticated, per-IP limited
 	mux.HandleFunc("GET /v1/turn-credentials", s.auth(s.handleTurnCredentials))
 	mux.HandleFunc("GET /v1/fallbacks", s.auth(s.handleFallbacks))
 	mux.HandleFunc("GET /v1/ping", s.handlePing)
@@ -568,6 +572,9 @@ func (s *Server) authenticate(allowBasic bool, next authedHandler) http.HandlerF
 				httpError(w, http.StatusUnauthorized, "signature authentication failed")
 				return
 			}
+			if s.checkDeviceToken(w, r, dev) || s.refuseSuspended(w, r, dev) {
+				return
+			}
 			s.noteAccountActive(dev)
 			next(w, r, dev)
 			return
@@ -612,6 +619,9 @@ func (s *Server) authenticate(allowBasic bool, next authedHandler) http.HandlerF
 			return
 		}
 		basicAuthSuccessLimiter.allow(deviceKey)
+		if s.checkDeviceToken(w, r, dev) || s.refuseSuspended(w, r, dev) {
+			return
+		}
 		// Basic is a bootstrap credential only. Once a device has an auth key it
 		// must sign every request, so a leaked device password can neither act
 		// as the device nor swap its key; rotation needs a request signed by the
@@ -2713,6 +2723,12 @@ func httpError(w http.ResponseWriter, status int, msg string) {
 }
 
 func internalError(w http.ResponseWriter, err error) {
+	// A banned email, phone number or sign-in identity can surface from any
+	// write that sets one on an account (a database trigger refuses it).
+	if store.IsIdentityBanned(err) {
+		httpError(w, http.StatusForbidden, errNotAllowed)
+		return
+	}
 	slog.Error("internal error", "err", privlog.Error(err))
 	httpError(w, http.StatusInternalServerError, "internal error")
 }
@@ -2740,39 +2756,13 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request, dev
 		httpError(w, http.StatusBadRequest, "appleAuthorizationCode too long")
 		return
 	}
-	// A demo account is reset instead: devices, keys and queues go but the
-	// login stays, so the credentials keep working for the next reviewer.
-	if s.isDemo(dev.AccountID) {
-		_, segs, err := s.store.ResetDemoAccount(dev.AccountID)
-		if err != nil {
-			internalError(w, err)
-			return
-		}
-		s.dropHistoryBlobs(dev.AccountID, segs)
-		s.hub.DisconnectAccount(dev.AccountID, "account deleted")
-		s.reindexAccount(dev.AccountID)
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	// Read the linked Supabase user before the row is gone.
-	supabaseUserID, err := s.store.SupabaseUserID(dev.AccountID)
-	if err != nil {
-		internalError(w, err)
-		return
-	}
-	segs, err := s.store.DeleteAccount(dev.AccountID)
+	err := s.deleteAccountData(r.Context(), dev.AccountID)
 	if errors.Is(err, store.ErrNotFound) {
 		httpError(w, http.StatusNotFound, "no such account")
 		return
 	} else if err != nil {
 		internalError(w, err)
 		return
-	}
-	s.dropHistoryBlobs(dev.AccountID, segs)
-	s.hub.DisconnectAccount(dev.AccountID, "account deleted")
-	// DeleteAccount queued the Supabase user; a failure here is retried later.
-	if supabaseUserID != "" && s.supabaseDeletionEnabled() {
-		_ = s.finishSupabaseDeletion(context.WithoutCancel(r.Context()), supabaseUserID)
 	}
 	if req.AppleAuthorizationCode != "" && s.appleRevoker != nil {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), appleRevokeTimeout)
@@ -2782,6 +2772,40 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request, dev
 		cancel()
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteAccountData deletes the account the way DELETE /v1/accounts/me does
+// (the admin panel's delete uses it too): server data, history blobs, open
+// sockets and the linked Supabase user. A demo account is reset instead:
+// devices, keys and queues go but the login stays, so the credentials keep
+// working for the next reviewer.
+func (s *Server) deleteAccountData(ctx context.Context, accountID string) error {
+	if s.isDemo(accountID) {
+		_, segs, err := s.store.ResetDemoAccount(accountID)
+		if err != nil {
+			return err
+		}
+		s.dropHistoryBlobs(accountID, segs)
+		s.hub.DisconnectAccount(accountID, "account deleted")
+		s.reindexAccount(accountID)
+		return nil
+	}
+	// Read the linked Supabase user before the row is gone.
+	supabaseUserID, err := s.store.SupabaseUserID(accountID)
+	if err != nil {
+		return err
+	}
+	segs, err := s.store.DeleteAccount(accountID)
+	if err != nil {
+		return err
+	}
+	s.dropHistoryBlobs(accountID, segs)
+	s.hub.DisconnectAccount(accountID, "account deleted")
+	// DeleteAccount queued the Supabase user; a failure here is retried later.
+	if supabaseUserID != "" && s.supabaseDeletionEnabled() {
+		_ = s.finishSupabaseDeletion(context.WithoutCancel(ctx), supabaseUserID)
+	}
+	return nil
 }
 
 const (

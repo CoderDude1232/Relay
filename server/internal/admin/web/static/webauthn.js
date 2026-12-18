@@ -1,10 +1,6 @@
 "use strict";
 
 (function () {
-  const button = document.getElementById("go");
-  const message = document.getElementById("message");
-  if (!button) return;
-
   const fromB64 = (s) => {
     s = s.replace(/-/g, "+").replace(/_/g, "/");
     while (s.length % 4) s += "=";
@@ -29,19 +25,15 @@
     return data;
   };
 
-  const show = (text, isError) => {
-    message.textContent = text;
-    message.className = "message" + (isError ? " error" : "");
-  };
-
   const descriptors = (list) => (list || []).map((d) => ({ ...d, id: fromB64(d.id) }));
 
-  const login = async () => {
-    const options = await post("/login/begin");
+  // Asks for a passkey with options from the server and returns the answer
+  // in the JSON shape the server reads.
+  const assert = async (options) => {
     options.challenge = fromB64(options.challenge);
     options.allowCredentials = descriptors(options.allowCredentials);
     const cred = await navigator.credentials.get({ publicKey: options });
-    await post("/login/finish", {
+    return {
       id: cred.id,
       rawId: toB64(cred.rawId),
       type: cred.type,
@@ -53,7 +45,21 @@
         signature: toB64(cred.response.signature),
         userHandle: cred.response.userHandle ? toB64(cred.response.userHandle) : null,
       },
-    });
+    };
+  };
+  window.relayPasskey = { post, assert };
+
+  const button = document.getElementById("go");
+  const message = document.getElementById("message");
+  if (!button) return;
+
+  const show = (text, isError) => {
+    message.textContent = text;
+    message.className = "message" + (isError ? " error" : "");
+  };
+
+  const login = async () => {
+    await post("/login/finish", await assert(await post("/login/begin")));
     window.location.replace("/");
   };
 

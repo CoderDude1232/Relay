@@ -29,18 +29,20 @@ func (c *clock) now() time.Time      { c.mu.Lock(); defer c.mu.Unlock(); return 
 func (c *clock) add(d time.Duration) { c.mu.Lock(); c.t = c.t.Add(d); c.mu.Unlock() }
 
 type harness struct {
-	t      *testing.T
-	srv    *httptest.Server
-	store  *memStore
-	clock  *clock
-	status *fakeStatus
+	t        *testing.T
+	srv      *httptest.Server
+	store    *memStore
+	clock    *clock
+	status   *fakeStatus
+	accounts *fakeAccounts
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{t: t, store: newMemStore(), clock: &clock{t: time.Now()}, status: &fakeStatus{}}
+	h := &harness{t: t, store: newMemStore(), clock: &clock{t: time.Now()}, status: &fakeStatus{}, accounts: &fakeAccounts{}}
+	h.accounts.store = h.store
 	panel, err := New(Config{
-		Origin: testOrigin, Identity: headerIdentity{}, Store: h.store,
+		Origin: testOrigin, Identity: headerIdentity{}, Store: h.store, Accounts: h.accounts,
 		Status: statusFunc(func() StatusSource { return *h.status }), Now: h.clock.now,
 	})
 	if err != nil {

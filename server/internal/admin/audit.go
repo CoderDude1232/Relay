@@ -30,7 +30,15 @@ const (
 	ActionPanelStarted = "panel_started"
 	ActionReportViewed = "report_viewed"
 	ActionReportStatus = "report_status"
-	auditHashSize      = sha256.Size
+	// Account actions (stage 3): written after the passkey tap and before
+	// relayd is asked; a failure afterwards adds an account_action_failed.
+	ActionAccountSuspended   = "account_suspended"
+	ActionAccountUnsuspended = "account_unsuspended"
+	ActionAccountDeleted     = "account_deleted"
+	ActionAccountBanned      = "account_banned"
+	ActionAccountBanResult   = "account_ban_result"
+	ActionAccountFailed      = "account_action_failed"
+	auditHashSize            = sha256.Size
 )
 
 // genesisHash is the prev_hash of the first row.
