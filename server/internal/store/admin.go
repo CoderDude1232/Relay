@@ -82,7 +82,8 @@ END $$`,
            coalesce(a.suspended_at, 0) AS reported_suspended_at,
            coalesce(a.ban_pending_at, 0) AS reported_ban_pending_at,
            (SELECT count(*) FROM devices d
-             WHERE d.account_id = r.reported_account AND NOT d.device_check_marked) AS reported_unmarked_devices
+             WHERE d.account_id = r.reported_account AND NOT d.device_check_marked) AS reported_unmarked_devices,
+           (SELECT count(*) FROM report_attachments x WHERE x.report_id = r.id) AS attachment_count
       FROM reports r
       LEFT JOIN accounts a ON a.id = r.reported_account
       LEFT JOIN accounts b ON b.id = r.reporter_account`,
@@ -99,6 +100,13 @@ END $$`,
 	// after an audit-logged click.
 	`CREATE OR REPLACE VIEW admin_report_content AS
     SELECT id, details, messages FROM reports`,
+	// Forwarded attachments: what each is, and whether a copy was kept.
+	`CREATE OR REPLACE VIEW admin_report_attachments AS
+    SELECT report_id, idx, message_index, content_type, size, sha256, filename, data IS NOT NULL AS has_file
+      FROM report_attachments`,
+	// The copies themselves, read one at a time after Show content.
+	`CREATE OR REPLACE VIEW admin_report_attachment_data AS
+    SELECT report_id, idx, content_type, data FROM report_attachments WHERE data IS NOT NULL`,
 }
 
 func (s *Store) migrateAdmin(ctx context.Context) error {

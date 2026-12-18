@@ -44,3 +44,7 @@ GRANT SELECT ON admin_appeals TO relayadmin;
 -- Blocking a reported account's devices: their ids, dates and state (no
 -- tokens). The block itself goes through relayd's admin socket.
 GRANT SELECT ON admin_report_devices TO relayadmin;
+
+-- Attachments forwarded with reports: descriptions, and the copies kept
+-- (never for child-safety reports). Read only after Show content.
+GRANT SELECT ON admin_report_attachments, admin_report_attachment_data TO relayadmin;

@@ -28,14 +28,18 @@
         {{if $.Error}}<p class="error">{{$.Error}}</p>{{end}}
         {{with $.Content}}
           {{if .Details}}<h3>Reporter's note</h3><blockquote>{{.Details}}</blockquote>{{end}}
+          {{$c := .}}
           {{if .Messages}}<h3>Forwarded messages ({{len .Messages}})</h3>
-            {{range .Messages}}<blockquote>{{.}}</blockquote>{{end}}
+            {{range $i, $m := .Messages}}<blockquote>{{$m}}{{range $c.ForMessage $i}}{{template "report-attachment" (attachmentRow $.Report.ID .)}}{{end}}</blockquote>{{end}}
           {{end}}
-          {{if and (not .Details) (not .Messages)}}<p class="muted">The reporter gave only a reason.</p>{{end}}
+          {{with .Unattached}}<h3>Other attachments</h3>
+            {{range .}}<blockquote>{{template "report-attachment" (attachmentRow $.Report.ID .)}}</blockquote>{{end}}
+          {{end}}
+          {{if and (not .Details) (not .Messages) (not .Attachments)}}<p class="muted">The reporter gave only a reason.</p>{{end}}
         {{else}}
-          {{if or .MessageCount .DetailsChars}}
+          {{if or .MessageCount .DetailsChars .AttachmentCount}}
           <div class="notice neutral">
-            {{if .MessageCount}}{{.MessageCount}} forwarded message{{if ne .MessageCount 1}}s{{end}}{{end}}{{if and .MessageCount .DetailsChars}} and {{end}}{{if .DetailsChars}}a note from the reporter{{end}}.
+            {{if .MessageCount}}{{.MessageCount}} forwarded message{{if ne .MessageCount 1}}s{{end}}{{end}}{{if and .MessageCount .DetailsChars}} and {{end}}{{if .DetailsChars}}a note from the reporter{{end}}{{if .AttachmentCount}}{{if or .MessageCount .DetailsChars}}, {{end}}{{.AttachmentCount}} attachment{{if ne .AttachmentCount 1}}s{{end}}{{end}}.
             This is plaintext the reporter chose to send. Opening it is recorded in the audit log.
           </div>
           <form method="post" action="/reports/{{.ID}}/content">
@@ -153,3 +157,14 @@
 </main>
 </body>
 </html>
+
+{{define "report-attachment"}}
+<div class="attachment">
+  {{if .A.HasFile}}
+    {{if .A.Image}}<img src="/reports/{{.ReportID}}/attachments/{{.A.Index}}" alt="Forwarded image" loading="lazy">
+    {{else if .A.Audio}}<audio controls preload="none" src="/reports/{{.ReportID}}/attachments/{{.A.Index}}"></audio>
+    {{else}}<a href="/reports/{{.ReportID}}/attachments/{{.A.Index}}">Download file</a>{{end}}
+  {{else}}<span class="pill">No copy kept</span>{{end}}
+  <div class="muted small">{{.A.ContentType}}{{if .A.Filename}} · {{.A.Filename}}{{end}} · {{bytes .A.Size}}{{if .A.SHA256}}<br><span class="mono">SHA-256 {{.A.SHA256}}</span>{{end}}</div>
+</div>
+{{end}}

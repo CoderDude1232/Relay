@@ -2815,6 +2815,18 @@ const (
 	maxReportDetailsChars = 2000
 	maxReportMessages     = 10
 	maxReportMessageChars = 4000
+	maxReportAttachments  = 10
+	// Copies of forwarded attachments: the app shrinks photos and sends a
+	// video's first frame, so these hold with room to spare.
+	maxReportFileBytes  = 2 << 20
+	maxReportFilesBytes = 4 << 20
+	// The files in base64, plus the text.
+	maxReportBodySize = 6 << 20
+)
+
+var (
+	reportContentType = regexp.MustCompile(`^[a-z0-9][a-z0-9.+-]{0,40}/[a-z0-9][a-z0-9.+-]{0,60}$`)
+	reportSHA256      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 var validReportReasons = map[string]bool{
@@ -2840,6 +2852,16 @@ func (s *Server) handleCreateReport(w http.ResponseWriter, r *http.Request, dev 
 		// Anonymous: stored without the reporter, so the Relay team can't
 		// see who sent it. The daily cap still counts it, in memory only.
 		Anonymous bool `json:"anonymous"`
+		// Attachments from those messages: a description and SHA-256 of
+		// each, and a copy (base64 data) except in child-safety reports.
+		Attachments []struct {
+			Message     *int   `json:"message"`
+			ContentType string `json:"contentType"`
+			Size        int64  `json:"size"`
+			SHA256      string `json:"sha256"`
+			Filename    string `json:"filename"`
+			Data        []byte `json:"data"`
+		} `json:"attachments"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.ReportedAccount == "" {
 		httpError(w, http.StatusBadRequest, "reportedAccount and reason required")
@@ -2862,6 +2884,48 @@ func (s *Server) handleCreateReport(w http.ResponseWriter, r *http.Request, dev 
 			httpError(w, http.StatusBadRequest, "message too long (max 4000 characters)")
 			return
 		}
+	}
+	if len(req.Attachments) > maxReportAttachments {
+		httpError(w, http.StatusBadRequest, "too many attachments (max 10)")
+		return
+	}
+	var attachments []store.ReportAttachment
+	filesBytes := 0
+	for _, a := range req.Attachments {
+		index := -1
+		if a.Message != nil {
+			index = *a.Message
+		}
+		switch {
+		case index < -1 || index >= len(req.Messages):
+			httpError(w, http.StatusBadRequest, "attachment message out of range")
+			return
+		case !reportContentType.MatchString(a.ContentType), a.Size < 0,
+			a.SHA256 != "" && !reportSHA256.MatchString(a.SHA256),
+			utf8.RuneCountInString(a.Filename) > 255 || !utf8.ValidString(a.Filename):
+			httpError(w, http.StatusBadRequest, "malformed attachment")
+			return
+		case len(a.Data) > 0 && req.Reason == "child_safety":
+			// Relay never holds a copy of suspected abuse material.
+			httpError(w, http.StatusBadRequest, "child safety reports can't carry files")
+			return
+		case len(a.Data) > maxReportFileBytes:
+			httpError(w, http.StatusBadRequest, "attachment too large (max 2 MiB)")
+			return
+		}
+		filesBytes += len(a.Data)
+		var data []byte
+		if len(a.Data) > 0 {
+			data = a.Data
+		}
+		attachments = append(attachments, store.ReportAttachment{
+			MessageIndex: index, ContentType: a.ContentType, Size: a.Size,
+			SHA256: a.SHA256, Filename: a.Filename, Data: data,
+		})
+	}
+	if filesBytes > maxReportFilesBytes {
+		httpError(w, http.StatusBadRequest, "attachments too large (max 4 MiB in all)")
+		return
 	}
 	if req.ReportedAccount == dev.AccountID {
 		httpError(w, http.StatusBadRequest, "cannot report your own account")
@@ -2893,7 +2957,7 @@ func (s *Server) handleCreateReport(w http.ResponseWriter, r *http.Request, dev 
 	if req.Anonymous {
 		reporter = ""
 	}
-	if _, err := s.store.CreateReport(reporter, req.ReportedAccount, req.Reason, req.Details, string(msgs)); err != nil {
+	if _, err := s.store.CreateReport(reporter, req.ReportedAccount, req.Reason, req.Details, string(msgs), attachments...); err != nil {
 		internalError(w, err)
 		return
 	}

@@ -13,6 +13,11 @@ import (
 	"github.com/relayapp/relay-server/internal/api"
 )
 
+type memFile struct {
+	contentType string
+	data        []byte
+}
+
 type memStore struct {
 	mu        sync.Mutex
 	audit     []AuditEntry
@@ -23,12 +28,14 @@ type memStore struct {
 	appeals   []Appeal
 	devices   map[string][]ReportDevice
 	content   map[string]ReportContent
+	// files are kept attachment copies, keyed "reportID/idx".
+	files map[string]memFile
 	// contentReads counts ReportContent calls.
 	contentReads int
 }
 
 func newMemStore() *memStore {
-	return &memStore{tokens: map[string]EnrollToken{}, content: map[string]ReportContent{}}
+	return &memStore{tokens: map[string]EnrollToken{}, content: map[string]ReportContent{}, files: map[string]memFile{}}
 }
 
 func (m *memStore) Audit(_ context.Context, actor, action, target, detail string) error {
@@ -199,6 +206,16 @@ func (m *memStore) ReportContent(_ context.Context, id string) (*ReportContent, 
 		return nil, errNotFound
 	}
 	return &c, nil
+}
+
+func (m *memStore) ReportAttachmentData(_ context.Context, id string, idx int) (string, []byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f, ok := m.files[fmt.Sprintf("%s/%d", id, idx)]
+	if !ok {
+		return "", nil, errNotFound
+	}
+	return f.contentType, f.data, nil
 }
 
 func (m *memStore) SetReportStatus(_ context.Context, id, status string) error {

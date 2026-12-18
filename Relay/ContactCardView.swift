@@ -474,9 +474,15 @@ struct ReportContactSheet: View {
                 }
 
                 Section {
-                    Toggle("Include last \(MessagingService.reportMessageLimit) messages", isOn: $includeMessages)
+                    Toggle("Include last \(MessagingService.reportMessageLimit) messages",
+                           isOn: reason == .childSafety ? .constant(true) : $includeMessages)
+                        .disabled(reason == .childSafety)
                 } footer: {
-                    Text("Relay is end-to-end encrypted, so we can't see your chats. If you turn this on, the text of the last \(MessagingService.reportMessageLimit) messages \(displayName) sent you is shared with the Relay team for review. Nothing else is shared.")
+                    if reason == .childSafety {
+                        Text("Child safety reports always include the last \(MessagingService.reportMessageLimit) messages \(displayName) sent you, so the Relay team can act on them. Photos and files are described and fingerprinted so they can be matched, but never copied to Relay. Call records aren't included.")
+                    } else {
+                        Text("Relay is end-to-end encrypted, so we can't see your chats. If you turn this on, the last \(MessagingService.reportMessageLimit) messages \(displayName) sent you, with their photos and files, are shared with the Relay team for review. Call records aren't included, and nothing else is shared.")
+                    }
                 }
 
                 if !service.isBlocked(account) {
@@ -531,7 +537,7 @@ struct ReportContactSheet: View {
                     accountId: account,
                     reason: reason,
                     details: details,
-                    includeRecentMessages: includeMessages,
+                    includeRecentMessages: includeMessages || reason == .childSafety,
                     anonymous: anonymous
                 )
                 if shouldBlock { service.blockAccount(account) }

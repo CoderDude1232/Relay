@@ -114,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /reports", s.handleReports)
 	mux.HandleFunc("GET /reports/{id}", s.handleReport)
 	mux.HandleFunc("POST /reports/{id}/content", s.handleReportContent)
+	mux.HandleFunc("GET /reports/{id}/attachments/{idx}", s.handleReportAttachment)
 	mux.HandleFunc("POST /reports/{id}/status", s.handleReportStatus)
 	mux.HandleFunc("POST /reports/{id}/action/begin", s.handleActionBegin)
 	mux.HandleFunc("POST /reports/{id}/action/finish", s.handleActionFinish)
@@ -126,7 +127,7 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) secureHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "+
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; "+
 			"connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		// Not no-referrer: with it, browsers send "Origin: null" on form

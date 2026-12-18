@@ -431,6 +431,20 @@ CREATE TABLE IF NOT EXISTS group_invites (
 )`,
 		`CREATE INDEX IF NOT EXISTS idx_reports_reporter ON reports (reporter_account, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_reports_reported ON reports (reported_account, created_at)`,
+		// Attachments the reporter forwarded with a report: what each is and
+		// a SHA-256 of the original file, plus a copy (data) unless it was
+		// withheld (always, for child-safety reports). Deleted with the report.
+		`CREATE TABLE IF NOT EXISTS report_attachments (
+    report_id     TEXT NOT NULL REFERENCES reports (id) ON DELETE CASCADE,
+    idx           INT NOT NULL,
+    message_index INT NOT NULL,
+    content_type  TEXT NOT NULL,
+    size          BIGINT NOT NULL,
+    sha256        TEXT NOT NULL DEFAULT '',
+    filename      TEXT NOT NULL DEFAULT '',
+    data          BYTEA,
+    PRIMARY KEY (report_id, idx)
+)`,
 		// Monotonic per-account device-id counter, so a removed device's id is
 		// never reused (peers may still hold sessions keyed by it). 0 means
 		// unset; allocation takes the max of this and MAX(device_id).
@@ -1952,17 +1966,65 @@ type Report struct {
 	CreatedAt       int64
 }
 
-// CreateReport stores an abuse report and returns its id.
-func (s *Store) CreateReport(reporter, reported, reason, details, messagesJSON string) (string, error) {
+// ReportAttachment is an attachment forwarded with a report. MessageIndex
+// points into the report's messages (-1 for none); Data is nil when only its
+// description was sent.
+type ReportAttachment struct {
+	MessageIndex int
+	ContentType  string
+	Size         int64
+	SHA256       string
+	Filename     string
+	Data         []byte
+}
+
+// CreateReport stores an abuse report, with any attachments, and returns its id.
+func (s *Store) CreateReport(reporter, reported, reason, details, messagesJSON string, attachments ...ReportAttachment) (string, error) {
 	id := newUUID()
 	if messagesJSON == "" {
 		messagesJSON = "[]"
 	}
-	_, err := s.db.Exec(context.Background(),
+	ctx := context.Background()
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx,
 		`INSERT INTO reports (id, reporter_account, reported_account, reason, details, messages, created_at)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		id, reporter, reported, reason, details, messagesJSON, time.Now().UnixMilli())
-	return id, err
+		id, reporter, reported, reason, details, messagesJSON, time.Now().UnixMilli()); err != nil {
+		return "", err
+	}
+	for i, a := range attachments {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO report_attachments (report_id, idx, message_index, content_type, size, sha256, filename, data)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			id, i, a.MessageIndex, a.ContentType, a.Size, a.SHA256, a.Filename, a.Data); err != nil {
+			return "", err
+		}
+	}
+	return id, tx.Commit(ctx)
+}
+
+// ReportAttachments returns a report's attachments in order. For tests.
+func (s *Store) ReportAttachments(reportID string) ([]ReportAttachment, error) {
+	rows, err := s.db.Query(context.Background(),
+		`SELECT message_index, content_type, size, sha256, filename, data
+		 FROM report_attachments WHERE report_id = $1 ORDER BY idx`, reportID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ReportAttachment
+	for rows.Next() {
+		var a ReportAttachment
+		if err := rows.Scan(&a.MessageIndex, &a.ContentType, &a.Size, &a.SHA256, &a.Filename, &a.Data); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // ReportsAgainst returns every report filed against an account, oldest first.

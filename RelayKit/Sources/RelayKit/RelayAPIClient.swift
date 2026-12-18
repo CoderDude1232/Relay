@@ -976,11 +976,34 @@ public struct RelayAPIClient: Sendable {
     /// Reports an account for abuse (`POST /v1/reports`). `messages` is plaintext
     /// the user chose to forward; nothing else is sent. Throws `.http(429, ...)`
     /// at the daily cap.
+    /// An attachment forwarded with a report: what it is, a SHA-256 of the
+    /// original file, and optionally a copy (never in a child-safety report).
+    public struct ReportAttachment: Encodable, Sendable {
+        /// Index into the report's messages.
+        public let message: Int?
+        public let contentType: String
+        public let size: Int64
+        /// Lowercase hex, nil when the file isn't on the device.
+        public let sha256: String?
+        public let filename: String?
+        public let data: Data?
+
+        public init(message: Int?, contentType: String, size: Int64, sha256: String?, filename: String?, data: Data?) {
+            self.message = message
+            self.contentType = contentType
+            self.size = size
+            self.sha256 = sha256
+            self.filename = filename
+            self.data = data
+        }
+    }
+
     public func reportAccount(
         _ accountId: String,
         reason: ReportReason,
         details: String? = nil,
         messages: [String] = [],
+        attachments: [ReportAttachment] = [],
         anonymous: Bool = false
     ) async throws {
         struct ReportRequest: Encodable {
@@ -988,6 +1011,7 @@ public struct RelayAPIClient: Sendable {
             let reason: String
             let details: String?
             let messages: [String]?
+            let attachments: [ReportAttachment]?
             let anonymous: Bool?
         }
         let trimmed = details?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -998,6 +1022,7 @@ public struct RelayAPIClient: Sendable {
                 reason: reason.rawValue,
                 details: (trimmed?.isEmpty ?? true) ? nil : trimmed,
                 messages: messages.isEmpty ? nil : messages,
+                attachments: attachments.isEmpty ? nil : attachments,
                 anonymous: anonymous ? true : nil
             )
         )

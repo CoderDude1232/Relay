@@ -168,3 +168,40 @@ func TestUnknownReport(t *testing.T) {
 		}
 	}
 }
+
+func TestReportAttachmentsNeedShowContent(t *testing.T) {
+	h, b := signedInWithReport(t)
+	h.store.mu.Lock()
+	c := h.store.content[reportID]
+	c.Attachments = []ReportAttachment{
+		{Index: 0, MessageIndex: 0, ContentType: "image/jpeg", Size: 3, SHA256: strings.Repeat("ab", 32), HasFile: true},
+		{Index: 1, MessageIndex: -1, ContentType: "application/pdf", Size: 9, HasFile: true},
+		{Index: 2, MessageIndex: 0, ContentType: "video/mp4", Size: 9000},
+	}
+	h.store.content[reportID] = c
+	h.store.files[reportID+"/0"] = memFile{"image/jpeg", []byte{1, 2, 3}}
+	h.store.files[reportID+"/1"] = memFile{"application/pdf", []byte("%PDF")}
+	h.store.mu.Unlock()
+
+	path := "/reports/" + reportID + "/attachments/0"
+	if resp, _ := b.do(http.MethodGet, path, nil, ""); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("attachment before Show content = %d, want 404", resp.StatusCode)
+	}
+	_, page := b.postForm("/reports/"+reportID+"/content", url.Values{"csrf": {b.csrf("/reports/" + reportID)}})
+	for _, want := range []string{`src="/reports/` + reportID + `/attachments/0"`, `/attachments/1">Download file`, "No copy kept", "SHA-256 abab"} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("content page lacks %q", want)
+		}
+	}
+	resp, body := b.do(http.MethodGet, path, nil, "")
+	if resp.StatusCode != http.StatusOK || body != "\x01\x02\x03" || resp.Header.Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("image = %d %q %q", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+	resp, _ = b.do(http.MethodGet, "/reports/"+reportID+"/attachments/1", nil, "")
+	if resp.Header.Get("Content-Type") != "application/octet-stream" || !strings.HasPrefix(resp.Header.Get("Content-Disposition"), "attachment") {
+		t.Fatalf("file headers = %v", resp.Header)
+	}
+	if resp, _ := b.do(http.MethodGet, "/reports/"+reportID+"/attachments/2", nil, ""); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("attachment without a copy = %d, want 404", resp.StatusCode)
+	}
+}

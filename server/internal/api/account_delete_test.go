@@ -259,3 +259,48 @@ func TestAnonymousReport(t *testing.T) {
 		t.Fatalf("after the reporter left: %+v", reports)
 	}
 }
+
+func TestReportAttachments(t *testing.T) {
+	env := newTestEnv(t)
+	fay := env.registerAs(uniqueUsername("att-fay"), "password-fay")
+	gus := env.registerAs(uniqueUsername("att-gus"), "password-gus")
+	sum := strings.Repeat("ab", 32)
+	one := 1
+	// A spam report keeps a copy of the photo.
+	env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
+		"reportedAccount": gus.accountID, "reason": "spam", "messages": []string{"look", "(photo)"},
+		"attachments": []map[string]any{{"message": one, "contentType": "image/jpeg", "size": 3, "sha256": sum, "data": []byte{1, 2, 3}}},
+	}, http.StatusNoContent, nil)
+	// A child-safety report may describe attachments but never carry one.
+	env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
+		"reportedAccount": gus.accountID, "reason": "child_safety", "messages": []string{"(photo)"},
+		"attachments": []map[string]any{{"message": 0, "contentType": "image/jpeg", "size": 3, "sha256": sum, "data": []byte{1, 2, 3}}},
+	}, http.StatusBadRequest, nil)
+	env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
+		"reportedAccount": gus.accountID, "reason": "child_safety", "messages": []string{"(photo)"},
+		"attachments": []map[string]any{{"message": 0, "contentType": "image/jpeg", "size": 3000, "sha256": sum}},
+	}, http.StatusNoContent, nil)
+	// Malformed ones are refused.
+	for _, bad := range []map[string]any{
+		{"message": 5, "contentType": "image/jpeg", "size": 1},
+		{"contentType": "not a type", "size": 1},
+		{"contentType": "image/jpeg", "size": 1, "sha256": "xyz"},
+	} {
+		env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
+			"reportedAccount": gus.accountID, "reason": "spam", "messages": []string{"x"},
+			"attachments": []map[string]any{bad},
+		}, http.StatusBadRequest, nil)
+	}
+	reports, err := env.api.store.ReportsAgainst(gus.accountID)
+	if err != nil || len(reports) != 2 {
+		t.Fatalf("reports = %+v, %v", reports, err)
+	}
+	kept, err := env.api.store.ReportAttachments(reports[0].ID)
+	if err != nil || len(kept) != 1 || kept[0].MessageIndex != 1 || string(kept[0].Data) != "\x01\x02\x03" || kept[0].SHA256 != sum {
+		t.Fatalf("spam attachments = %+v, %v", kept, err)
+	}
+	described, err := env.api.store.ReportAttachments(reports[1].ID)
+	if err != nil || len(described) != 1 || described[0].Data != nil || described[0].Size != 3000 {
+		t.Fatalf("child-safety attachments = %+v, %v", described, err)
+	}
+}

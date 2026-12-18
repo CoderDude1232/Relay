@@ -18,6 +18,10 @@ var templateFuncs = template.FuncMap{
 	"duration": formatDuration,
 	"account":  accountLabel,
 	"reason":   reasonLabel,
+	// attachmentRow pairs an attachment with its report for the template.
+	"attachmentRow": func(reportID string, a ReportAttachment) map[string]any {
+		return map[string]any{"ReportID": reportID, "A": a}
+	},
 }
 
 var reasonLabels = map[string]string{

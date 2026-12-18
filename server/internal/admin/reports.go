@@ -3,8 +3,10 @@ package admin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"time"
 )
 
@@ -173,8 +175,47 @@ func (s *Server) handleReportContent(w http.ResponseWriter, r *http.Request) {
 		d.Error = "Couldn't read the report's content."
 	} else {
 		d.Content = content
+		s.sessions.markViewed(sess, rep.ID)
 	}
 	s.render(w, "report.html", d)
+}
+
+// handleReportAttachment serves the kept copy of a forwarded attachment, only
+// to a session that opened the report's content (which was logged). Images
+// and audio show inline; anything else downloads as a plain file.
+func (s *Server) handleReportAttachment(w http.ResponseWriter, r *http.Request) {
+	sess := s.requireSession(w, r)
+	if sess == nil {
+		return
+	}
+	id := r.PathValue("id")
+	idx, err := strconv.Atoi(r.PathValue("idx"))
+	if !reportIDPattern.MatchString(id) || err != nil || idx < 0 || idx > 99 || !s.sessions.hasViewed(sess, id) {
+		http.NotFound(w, r)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	contentType, data, err := s.store.ReportAttachmentData(ctx, id, idx)
+	if errors.Is(err, errNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "Couldn't read the attachment.", http.StatusInternalServerError)
+		return
+	}
+	h := w.Header()
+	a := ReportAttachment{ContentType: contentType}
+	if a.Image() || a.Audio() {
+		h.Set("Content-Type", contentType)
+	} else {
+		h.Set("Content-Type", "application/octet-stream")
+		h.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="report-%s-%d"`, id[:8], idx))
+	}
+	h.Set("Cache-Control", "no-store")
+	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Write(data)
 }
 
 func (s *Server) handleReportStatus(w http.ResponseWriter, r *http.Request) {

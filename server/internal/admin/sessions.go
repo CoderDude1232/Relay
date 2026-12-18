@@ -28,6 +28,9 @@ type session struct {
 	csrf     string
 	created  time.Time
 	lastSeen time.Time
+	// Reports whose content this session opened (each one audit-logged):
+	// only these may have their attachment copies fetched.
+	viewed map[string]bool
 }
 
 // ceremony is a WebAuthn registration or login waiting for its second half.
@@ -87,7 +90,8 @@ func (s *sessionStore) create(email, passkey string) string {
 	defer s.mu.Unlock()
 	id := randomToken()
 	now := s.now()
-	s.sessions[idKey(id)] = &session{email: email, passkey: passkey, csrf: randomToken(), created: now, lastSeen: now}
+	s.sessions[idKey(id)] = &session{email: email, passkey: passkey, csrf: randomToken(), created: now, lastSeen: now,
+		viewed: map[string]bool{}}
 	return id
 }
 
@@ -114,6 +118,23 @@ func (s *sessionStore) get(id, email string, touch bool) *session {
 	}
 	copied := *sess
 	return &copied
+}
+
+// markViewed records that sess opened a report's content. get hands out
+// copies of a session, which share this map with the stored one.
+func (s *sessionStore) markViewed(sess *session, reportID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sess.viewed != nil {
+		sess.viewed[reportID] = true
+	}
+}
+
+// hasViewed is whether sess opened that report's content.
+func (s *sessionStore) hasViewed(sess *session, reportID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return sess.viewed[reportID]
 }
 
 func (s *sessionStore) end(id string) {

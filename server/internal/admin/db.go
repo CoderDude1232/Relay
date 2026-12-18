@@ -35,6 +35,8 @@ type Store interface {
 	Report(ctx context.Context, id string) (*Report, error)
 	// ReportContent is what the reporter wrote and chose to forward.
 	ReportContent(ctx context.Context, id string) (*ReportContent, error)
+	// ReportAttachmentData is the kept copy of one forwarded attachment.
+	ReportAttachmentData(ctx context.Context, reportID string, idx int) (contentType string, data []byte, err error)
 	SetReportStatus(ctx context.Context, id, status string) error
 	// ReportDevices lists a reported account's devices.
 	ReportDevices(ctx context.Context, accountID string) ([]ReportDevice, error)
@@ -103,6 +105,8 @@ type Report struct {
 	Reported30d  int64
 	DetailsChars int64
 	MessageCount int64
+	// AttachmentCount counts forwarded attachments, kept or described.
+	AttachmentCount int64
 	// ReportedSuspendedAt is when the reported account was suspended (unix
 	// ms), 0 if it isn't.
 	ReportedSuspendedAt int64
@@ -117,8 +121,54 @@ func (r *Report) ReportedDeleted() bool { return r.ReportedUsername == "" }
 
 // ReportContent is the plaintext a reporter sent.
 type ReportContent struct {
-	Details  string
-	Messages []string
+	Details     string
+	Messages    []string
+	Attachments []ReportAttachment
+}
+
+// ReportAttachment describes one forwarded attachment. HasFile is whether
+// a copy was kept (never for child-safety reports).
+type ReportAttachment struct {
+	Index        int
+	MessageIndex int
+	ContentType  string
+	Size         int64
+	SHA256       string
+	Filename     string
+	HasFile      bool
+}
+
+// Image is whether the panel shows the kept copy inline.
+func (a ReportAttachment) Image() bool { return inlineImageTypes[a.ContentType] }
+
+// Audio is whether the panel plays the kept copy inline.
+func (a ReportAttachment) Audio() bool { return inlineAudioTypes[a.ContentType] }
+
+var (
+	inlineImageTypes = map[string]bool{"image/jpeg": true, "image/png": true, "image/gif": true, "image/webp": true}
+	inlineAudioTypes = map[string]bool{"audio/mp4": true, "audio/m4a": true, "audio/x-m4a": true, "audio/aac": true, "audio/mpeg": true}
+)
+
+// ForMessage lists the attachments that belong to message i.
+func (c *ReportContent) ForMessage(i int) []ReportAttachment {
+	var out []ReportAttachment
+	for _, a := range c.Attachments {
+		if a.MessageIndex == i {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// Unattached lists attachments that belong to no forwarded message.
+func (c *ReportContent) Unattached() []ReportAttachment {
+	var out []ReportAttachment
+	for _, a := range c.Attachments {
+		if a.MessageIndex < 0 || a.MessageIndex >= len(c.Messages) {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // Passkey is one admin passkey.
@@ -332,13 +382,13 @@ func (d *DB) SignupsByDay(ctx context.Context) (map[int64]int64, error) {
 
 const reportColumns = `id, reason, status, created_at, reported_account, reported_username,
 	reporter_account, reporter_username, reported_30d, details_chars, message_count, reported_suspended_at,
-	reported_ban_pending_at, reported_unmarked_devices`
+	reported_ban_pending_at, reported_unmarked_devices, attachment_count`
 
 func scanReport(row pgx.Row) (*Report, error) {
 	var r Report
 	err := row.Scan(&r.ID, &r.Reason, &r.Status, &r.CreatedAt, &r.ReportedAccount, &r.ReportedUsername,
 		&r.ReporterAccount, &r.ReporterUsername, &r.Reported30d, &r.DetailsChars, &r.MessageCount, &r.ReportedSuspendedAt,
-		&r.ReportedBanPendingAt, &r.ReportedUnmarkedDevices)
+		&r.ReportedBanPendingAt, &r.ReportedUnmarkedDevices, &r.AttachmentCount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}
@@ -383,7 +433,34 @@ func (d *DB) ReportContent(ctx context.Context, id string) (*ReportContent, erro
 	if err := json.Unmarshal([]byte(messages), &c.Messages); err != nil {
 		return nil, err
 	}
+	rows, err := d.pool.Query(ctx, `SELECT idx, message_index, content_type, size, sha256, filename, has_file
+		FROM admin_report_attachments WHERE report_id = $1 ORDER BY idx`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var a ReportAttachment
+		if err := rows.Scan(&a.Index, &a.MessageIndex, &a.ContentType, &a.Size, &a.SHA256, &a.Filename, &a.HasFile); err != nil {
+			return nil, err
+		}
+		c.Attachments = append(c.Attachments, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return &c, nil
+}
+
+func (d *DB) ReportAttachmentData(ctx context.Context, reportID string, idx int) (string, []byte, error) {
+	var contentType string
+	var data []byte
+	err := d.pool.QueryRow(ctx, `SELECT content_type, data FROM admin_report_attachment_data
+		WHERE report_id = $1 AND idx = $2`, reportID, idx).Scan(&contentType, &data)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, errNotFound
+	}
+	return contentType, data, err
 }
 
 func (d *DB) SetReportStatus(ctx context.Context, id, status string) error {
