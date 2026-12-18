@@ -166,7 +166,7 @@ func TestSecurityHeaders(t *testing.T) {
 		"Content-Security-Policy": "script-src 'self'",
 		"X-Content-Type-Options":  "nosniff",
 		"Cache-Control":           "no-store",
-		"Referrer-Policy":         "no-referrer",
+		"Referrer-Policy":         "same-origin",
 	} {
 		if got := resp.Header.Get(k); !strings.Contains(got, want) {
 			t.Errorf("%s = %q, want it to contain %q", k, got, want)
