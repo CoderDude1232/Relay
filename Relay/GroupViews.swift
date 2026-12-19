@@ -237,6 +237,7 @@ struct GroupInfoView: View {
         var id: String { account }
     }
     @State private var memberToRemove: String?
+    @State private var profileTarget: ProfileTarget?
 
     private var group: StoredGroup? { service.group(for: conversationId) }
 
@@ -454,6 +455,10 @@ struct GroupInfoView: View {
                                     }
                                 }
                                 Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
                                 if isAdmin && member != ownAccountId {
                                     Button(role: .destructive) {
                                         memberToRemove = member
@@ -464,7 +469,18 @@ struct GroupInfoView: View {
                                     .accessibilityLabel("Remove \(service.displayName(forAccount: member))")
                                 }
                             }
+                            // The whole row opens their profile (the remove
+                                // button keeps its own tap).
+                                .contentShape(.rect)
+                                .onTapGesture { profileTarget = ProfileTarget(account: member) }
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityHint("Opens their profile")
                             .contextMenu {
+                                Button {
+                                    profileTarget = ProfileTarget(account: member)
+                                } label: {
+                                    Label("View Profile", systemImage: "person.crop.circle")
+                                }
                                 if isAdmin && member != ownAccountId {
                                     if memberIsAdmin {
                                         Button(role: .destructive) {
@@ -563,6 +579,9 @@ struct GroupInfoView: View {
                     run { try await service.setGroupDescription(draftDescription, groupId: group.id) }
                 }
                 Button("Cancel", role: .cancel) {}
+            }
+            .navigationDestination(item: $profileTarget) { target in
+                ProfileView(service: service, account: target.account)
             }
             .navigationDestination(item: $reportTarget) { target in
                 ReportContactSheet(

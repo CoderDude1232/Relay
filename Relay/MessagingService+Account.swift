@@ -92,6 +92,7 @@ extension MessagingService {
     func verifyPhone(_ phone: String, code: String, discoverable: Bool) async throws {
         try await apiClient.verifyPhone(phone, code: code, discoverable: discoverable)
         UserDefaults.standard.set(phone, forKey: Self.phoneNumberKey)
+        accountContactChanged()
     }
 
     func setPhoneDiscoverable(_ on: Bool) async throws {
@@ -101,6 +102,7 @@ extension MessagingService {
     func removePhone() async throws {
         try await apiClient.removePhone()
         UserDefaults.standard.removeObject(forKey: Self.phoneNumberKey)
+        accountContactChanged()
     }
 
     // MARK: - Report

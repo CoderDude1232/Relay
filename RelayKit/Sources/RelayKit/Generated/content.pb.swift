@@ -34,180 +34,159 @@ fileprivate nonisolated struct _GeneratedWithProtocGenSwiftVersion: SwiftProtobu
   typealias Version = _2
 }
 
-public nonisolated struct Relay_Content_Content: @unchecked Sendable {
+public nonisolated struct Relay_Content_Content: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var body: OneOf_Body? {
-    get {return _storage._body}
-    set {_uniqueStorage()._body = newValue}
-  }
+  public var body: Relay_Content_Content.OneOf_Body? = nil
 
   public var text: Relay_Content_TextMessage {
     get {
-      if case .text(let v)? = _storage._body {return v}
+      if case .text(let v)? = body {return v}
       return Relay_Content_TextMessage()
     }
-    set {_uniqueStorage()._body = .text(newValue)}
+    set {body = .text(newValue)}
   }
 
   public var receipt: Relay_Content_ReceiptMessage {
     get {
-      if case .receipt(let v)? = _storage._body {return v}
+      if case .receipt(let v)? = body {return v}
       return Relay_Content_ReceiptMessage()
     }
-    set {_uniqueStorage()._body = .receipt(newValue)}
+    set {body = .receipt(newValue)}
   }
 
   public var typing: Relay_Content_TypingMessage {
     get {
-      if case .typing(let v)? = _storage._body {return v}
+      if case .typing(let v)? = body {return v}
       return Relay_Content_TypingMessage()
     }
-    set {_uniqueStorage()._body = .typing(newValue)}
+    set {body = .typing(newValue)}
   }
 
   public var reaction: Relay_Content_ReactionMessage {
     get {
-      if case .reaction(let v)? = _storage._body {return v}
+      if case .reaction(let v)? = body {return v}
       return Relay_Content_ReactionMessage()
     }
-    set {_uniqueStorage()._body = .reaction(newValue)}
+    set {body = .reaction(newValue)}
   }
 
   public var senderKeyDistribution: Relay_Content_SenderKeyDistribution {
     get {
-      if case .senderKeyDistribution(let v)? = _storage._body {return v}
+      if case .senderKeyDistribution(let v)? = body {return v}
       return Relay_Content_SenderKeyDistribution()
     }
-    set {_uniqueStorage()._body = .senderKeyDistribution(newValue)}
+    set {body = .senderKeyDistribution(newValue)}
   }
 
   public var groupUpdate: Relay_Content_GroupUpdate {
     get {
-      if case .groupUpdate(let v)? = _storage._body {return v}
+      if case .groupUpdate(let v)? = body {return v}
       return Relay_Content_GroupUpdate()
     }
-    set {_uniqueStorage()._body = .groupUpdate(newValue)}
+    set {body = .groupUpdate(newValue)}
   }
 
   public var delete: Relay_Content_DeleteMessage {
     get {
-      if case .delete(let v)? = _storage._body {return v}
+      if case .delete(let v)? = body {return v}
       return Relay_Content_DeleteMessage()
     }
-    set {_uniqueStorage()._body = .delete(newValue)}
+    set {body = .delete(newValue)}
   }
 
   public var profile: Relay_Content_ProfileUpdate {
     get {
-      if case .profile(let v)? = _storage._body {return v}
+      if case .profile(let v)? = body {return v}
       return Relay_Content_ProfileUpdate()
     }
-    set {_uniqueStorage()._body = .profile(newValue)}
+    set {body = .profile(newValue)}
   }
 
   public var call: Relay_Content_CallMessage {
     get {
-      if case .call(let v)? = _storage._body {return v}
+      if case .call(let v)? = body {return v}
       return Relay_Content_CallMessage()
     }
-    set {_uniqueStorage()._body = .call(newValue)}
+    set {body = .call(newValue)}
   }
 
   public var edit: Relay_Content_EditMessage {
     get {
-      if case .edit(let v)? = _storage._body {return v}
+      if case .edit(let v)? = body {return v}
       return Relay_Content_EditMessage()
     }
-    set {_uniqueStorage()._body = .edit(newValue)}
+    set {body = .edit(newValue)}
   }
 
   public var poll: Relay_Content_PollMessage {
     get {
-      if case .poll(let v)? = _storage._body {return v}
+      if case .poll(let v)? = body {return v}
       return Relay_Content_PollMessage()
     }
-    set {_uniqueStorage()._body = .poll(newValue)}
+    set {body = .poll(newValue)}
   }
 
   public var pollVote: Relay_Content_PollVote {
     get {
-      if case .pollVote(let v)? = _storage._body {return v}
+      if case .pollVote(let v)? = body {return v}
       return Relay_Content_PollVote()
     }
-    set {_uniqueStorage()._body = .pollVote(newValue)}
+    set {body = .pollVote(newValue)}
   }
 
   public var screenshot: Relay_Content_ScreenshotAlert {
     get {
-      if case .screenshot(let v)? = _storage._body {return v}
+      if case .screenshot(let v)? = body {return v}
       return Relay_Content_ScreenshotAlert()
     }
-    set {_uniqueStorage()._body = .screenshot(newValue)}
+    set {body = .screenshot(newValue)}
   }
 
   public var screenSecurityUpdate: Relay_Content_ScreenSecurityUpdate {
     get {
-      if case .screenSecurityUpdate(let v)? = _storage._body {return v}
+      if case .screenSecurityUpdate(let v)? = body {return v}
       return Relay_Content_ScreenSecurityUpdate()
     }
-    set {_uniqueStorage()._body = .screenSecurityUpdate(newValue)}
+    set {body = .screenSecurityUpdate(newValue)}
   }
 
   public var deviceInfo: Relay_Content_DeviceInfo {
     get {
-      if case .deviceInfo(let v)? = _storage._body {return v}
+      if case .deviceInfo(let v)? = body {return v}
       return Relay_Content_DeviceInfo()
     }
-    set {_uniqueStorage()._body = .deviceInfo(newValue)}
+    set {body = .deviceInfo(newValue)}
   }
 
   /// Set when this content belongs to a group; empty for 1:1. Group messages
   /// are encrypted with the sender's sender key;
   /// control content (SKDM, group updates) is sent over pairwise sessions.
-  public var groupID: String {
-    get {_storage._groupID}
-    set {_uniqueStorage()._groupID = newValue}
-  }
+  public var groupID: String = String()
 
   /// Random bytes added before E2EE encryption so the relay observes fewer exact
   /// plaintext-size differences. Clients ignore this field after decrypting.
-  public var padding: Data {
-    get {_storage._padding}
-    set {_uniqueStorage()._padding = newValue}
-  }
+  public var padding: Data = Data()
 
   /// Sealed sender: sender's own account id and device id, encrypted inside the
   /// Content so the relay's stored envelope can omit them without breaking decryption.
   /// Clients set these on every outgoing message, and recipients prefer them over
   /// the server-stamped sender fields on the Envelope.
-  public var senderAccountID: String {
-    get {_storage._senderAccountID}
-    set {_uniqueStorage()._senderAccountID = newValue}
-  }
+  public var senderAccountID: String = String()
 
-  public var senderDeviceID: UInt32 {
-    get {_storage._senderDeviceID}
-    set {_uniqueStorage()._senderDeviceID = newValue}
-  }
+  public var senderDeviceID: UInt32 = 0
 
   /// Disappearing-messages timer the sender had set for this conversation when the
   /// message was composed, in milliseconds. 0 means no timer. Recipients set their
   /// local timer to this value.
-  public var expiresAfterMs: Int64 {
-    get {_storage._expiresAfterMs}
-    set {_uniqueStorage()._expiresAfterMs = newValue}
-  }
+  public var expiresAfterMs: Int64 = 0
 
   /// Set only on sync copies sent to the sender's own other devices. Contains the
   /// peer account id of the original recipient so the linked device can store the
   /// message in the correct conversation as an outgoing message.
-  public var syncRecipient: String {
-    get {_storage._syncRecipient}
-    set {_uniqueStorage()._syncRecipient = newValue}
-  }
+  public var syncRecipient: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -231,8 +210,6 @@ public nonisolated struct Relay_Content_Content: @unchecked Sendable {
   }
 
   public init() {}
-
-  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 /// Carries a libsignal Sender Key Distribution Message so a member can
@@ -545,66 +522,105 @@ public nonisolated struct Relay_Content_AttachmentPointer: Sendable {
 /// A sender's profile: display name and optional avatar. Sent over a pairwise
 /// session, so the relay sees only ciphertext and the encrypted avatar blob,
 /// which is an ordinary attachment. Recipients keep the newest by timestamp.
-public nonisolated struct Relay_Content_ProfileUpdate: Sendable {
+public nonisolated struct Relay_Content_ProfileUpdate: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var displayName: String = String()
+  public var displayName: String {
+    get {_storage._displayName}
+    set {_uniqueStorage()._displayName = newValue}
+  }
 
   /// optional; unset means no photo
   public var avatar: Relay_Content_AttachmentPointer {
-    get {_avatar ?? Relay_Content_AttachmentPointer()}
-    set {_avatar = newValue}
+    get {_storage._avatar ?? Relay_Content_AttachmentPointer()}
+    set {_uniqueStorage()._avatar = newValue}
   }
   /// Returns true if `avatar` has been explicitly set.
-  public var hasAvatar: Bool {self._avatar != nil}
+  public var hasAvatar: Bool {_storage._avatar != nil}
   /// Clears the value of `avatar`. Subsequent reads from it will return its default value.
-  public mutating func clearAvatar() {self._avatar = nil}
+  public mutating func clearAvatar() {_uniqueStorage()._avatar = nil}
 
   /// sender clock; newest wins
-  public var timestamp: Int64 = 0
+  public var timestamp: Int64 {
+    get {_storage._timestamp}
+    set {_uniqueStorage()._timestamp = newValue}
+  }
 
   /// short "about" line shown under the name
-  public var status: String = String()
+  public var status: String {
+    get {_storage._status}
+    set {_uniqueStorage()._status = newValue}
+  }
 
   /// longer free-text profile bio
-  public var bio: String = String()
+  public var bio: String {
+    get {_storage._bio}
+    set {_uniqueStorage()._bio = newValue}
+  }
 
   /// labelled profile links (site/handle)
-  public var links: [Relay_Content_ProfileLink] = []
+  public var links: [Relay_Content_ProfileLink] {
+    get {_storage._links}
+    set {_uniqueStorage()._links = newValue}
+  }
 
   /// The sender's sealed-sender access key (32 bytes), so the recipient can
   /// fetch the sender's prekey bundles anonymously (GET /v1/keys/{account}/sealed)
   /// instead of with a signed request that names the fetcher. Empty from older
   /// clients.
-  public var accessKey: Data = Data()
+  public var accessKey: Data {
+    get {_storage._accessKey}
+    set {_uniqueStorage()._accessKey = newValue}
+  }
 
   /// The sender's profile key (32 bytes). Contacts fetch the sender's current
   /// profile with it (EncryptedProfile, GET /v1/profiles/{id}) whenever they
   /// like, instead of waiting for an update like this one. Changes when the
   /// sender blocks someone. Empty from older clients.
-  public var profileKey: Data = Data()
+  public var profileKey: Data {
+    get {_storage._profileKey}
+    set {_uniqueStorage()._profileKey = newValue}
+  }
 
   /// Set when the sender has no profile key for the recipient (after a restore
   /// from a backup without it, say): the recipient sends its profile back.
-  public var wantsProfile: Bool = false
+  public var wantsProfile: Bool {
+    get {_storage._wantsProfile}
+    set {_uniqueStorage()._wantsProfile = newValue}
+  }
+
+  /// The sender's phone number (E.164) and email address, only when they've
+  /// chosen to show each on their profile. Empty otherwise.
+  public var phone: String {
+    get {_storage._phone}
+    set {_uniqueStorage()._phone = newValue}
+  }
+
+  public var email: String {
+    get {_storage._email}
+    set {_uniqueStorage()._email = newValue}
+  }
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _avatar: Relay_Content_AttachmentPointer? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 /// The plaintext of a profile stored on the relay (PUT /v1/profiles/{id}).
 /// From the profile key K (HKDF-SHA256, no salt, 32 bytes each):
-///   id    = HKDF(K, "relay-profile-v1-id")     (the path, base64url)
-///   write = HKDF(K, "relay-profile-v1-write")  (header Relay-Profile-Write)
-///   enc   = HKDF(K, "relay-profile-v1-enc")
+///   id    = HKDF(K, "relay-profile-v2-id")     (the path, base64url)
+///   enc   = HKDF(K, "relay-profile-v2-enc")
+/// The write secret (header Relay-Profile-Write) is random, made with K, and
+/// kept on the owner's devices only: contacts can read but not write.
 /// Stored as nonce(12) ‖ AES-256-GCM(enc, ad = id, plaintext) ‖ tag(16), where
-/// plaintext = u32 big-endian length ‖ this message ‖ zero padding, so the blob
-/// is exactly 65536 bytes.
+/// plaintext = u32 big-endian length ‖ this message ‖ signature(64) ‖ zero
+/// padding, so the blob is exactly 65536 bytes. The signature is the account
+/// identity key's XEdDSA signature over "relay-profile-v2|" ‖ id ‖ this
+/// message; readers drop a profile it doesn't verify for.
 public nonisolated struct Relay_Content_EncryptedProfile: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -623,6 +639,12 @@ public nonisolated struct Relay_Content_EncryptedProfile: Sendable {
   public var links: [Relay_Content_ProfileLink] = []
 
   public var status: String = String()
+
+  /// only when shown on the profile
+  public var phone: String = String()
+
+  /// only when shown on the profile
+  public var email: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1086,369 +1108,321 @@ nonisolated extension Relay_Content_Content: SwiftProtobuf.Message, SwiftProtobu
   public static let protoMessageName: String = _protobuf_package + ".Content"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}text\0\u{1}receipt\0\u{1}typing\0\u{1}reaction\0\u{3}sender_key_distribution\0\u{3}group_update\0\u{1}delete\0\u{3}group_id\0\u{1}profile\0\u{1}call\0\u{1}edit\0\u{1}padding\0\u{3}sender_account_id\0\u{3}sender_device_id\0\u{3}expires_after_ms\0\u{3}sync_recipient\0\u{1}poll\0\u{3}poll_vote\0\u{1}screenshot\0\u{3}screen_security_update\0\u{3}device_info\0")
 
-  fileprivate class _StorageClass {
-    var _body: Relay_Content_Content.OneOf_Body?
-    var _groupID: String = String()
-    var _padding: Data = Data()
-    var _senderAccountID: String = String()
-    var _senderDeviceID: UInt32 = 0
-    var _expiresAfterMs: Int64 = 0
-    var _syncRecipient: String = String()
-
-      // This property is used as the initial default value for new instances of the type.
-      // The type itself is protecting the reference to its storage via CoW semantics.
-      // This will force a copy to be made of this reference when the first mutation occurs;
-      // hence, it is safe to mark this as `nonisolated(unsafe)`.
-      static nonisolated(unsafe) let defaultInstance = _StorageClass()
-
-    private init() {}
-
-    init(copying source: _StorageClass) {
-      _body = source._body
-      _groupID = source._groupID
-      _padding = source._padding
-      _senderAccountID = source._senderAccountID
-      _senderDeviceID = source._senderDeviceID
-      _expiresAfterMs = source._expiresAfterMs
-      _syncRecipient = source._syncRecipient
-    }
-  }
-
-  fileprivate mutating func _uniqueStorage() -> _StorageClass {
-    if !isKnownUniquelyReferenced(&_storage) {
-      _storage = _StorageClass(copying: _storage)
-    }
-    return _storage
-  }
-
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    _ = _uniqueStorage()
-    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
-      while let fieldNumber = try decoder.nextFieldNumber() {
-        // The use of inline closures is to circumvent an issue where the compiler
-        // allocates stack space for every case branch when no optimizations are
-        // enabled. https://github.com/apple/swift-protobuf/issues/1034
-        switch fieldNumber {
-        case 1: try {
-          var v: Relay_Content_TextMessage?
-          var hadOneofValue = false
-          if let current = _storage._body {
-            hadOneofValue = true
-            if case .text(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._body = .text(v)
-          }
-        }()
-        case 2: try {
-          var v: Relay_Content_ReceiptMessage?
-          var hadOneofValue = false
-          if let current = _storage._body {
-            hadOneofValue = true
-            if case .receipt(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._body = .receipt(v)
-          }
-        }()
-        case 3: try {
-          var v: Relay_Content_TypingMessage?
-          var hadOneofValue = false
-          if let current = _storage._body {
-            hadOneofValue = true
-            if case .typing(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._body = .typing(v)
-          }
-        }()
-        case 4: try {
-          var v: Relay_Content_ReactionMessage?
-          var hadOneofValue = false
-          if let current = _storage._body {
-            hadOneofValue = true
-            if case .reaction(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._body = .reaction(v)
-          }
-        }()
-        case 5: try {
-          var v: Relay_Content_SenderKeyDistribution?
-          var hadOneofValue = false
-          if let current = _storage._body {
-            hadOneofValue = true
-            if case .senderKeyDistribution(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._body = .senderKeyDistribution(v)
-          }
-        }()
-        case 6: try {
-          var v: Relay_Content_GroupUpdate?
-          var hadOneofValue = false
-          if let current = _storage._body {
-            hadOneofValue = true
-            if case .groupUpdate(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._body = .groupUpdate(v)
-          }
-        }()
-        case 7: try {
-          var v: Relay_Content_DeleteMessage?
-          var hadOneofValue = false
-          if let current = _storage._body {
-            hadOneofValue = true
-            if case .delete(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._body = .delete(v)
-          }
-        }()
-        case 8: try { try decoder.decodeSingularStringField(value: &_storage._groupID) }()
-        case 9: try {
-          var v: Relay_Content_ProfileUpdate?
-          var hadOneofValue = false
-          if let current = _storage._body {
-            hadOneofValue = true
-            if case .profile(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._body = .profile(v)
-          }
-        }()
-        case 10: try {
-          var v: Relay_Content_CallMessage?
-          var hadOneofValue = false
-          if let current = _storage._body {
-            hadOneofValue = true
-            if case .call(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._body = .call(v)
-          }
-        }()
-        case 11: try {
-          var v: Relay_Content_EditMessage?
-          var hadOneofValue = false
-          if let current = _storage._body {
-            hadOneofValue = true
-            if case .edit(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._body = .edit(v)
-          }
-        }()
-        case 12: try { try decoder.decodeSingularBytesField(value: &_storage._padding) }()
-        case 13: try { try decoder.decodeSingularStringField(value: &_storage._senderAccountID) }()
-        case 14: try { try decoder.decodeSingularUInt32Field(value: &_storage._senderDeviceID) }()
-        case 15: try { try decoder.decodeSingularInt64Field(value: &_storage._expiresAfterMs) }()
-        case 16: try { try decoder.decodeSingularStringField(value: &_storage._syncRecipient) }()
-        case 17: try {
-          var v: Relay_Content_PollMessage?
-          var hadOneofValue = false
-          if let current = _storage._body {
-            hadOneofValue = true
-            if case .poll(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._body = .poll(v)
-          }
-        }()
-        case 18: try {
-          var v: Relay_Content_PollVote?
-          var hadOneofValue = false
-          if let current = _storage._body {
-            hadOneofValue = true
-            if case .pollVote(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._body = .pollVote(v)
-          }
-        }()
-        case 19: try {
-          var v: Relay_Content_ScreenshotAlert?
-          var hadOneofValue = false
-          if let current = _storage._body {
-            hadOneofValue = true
-            if case .screenshot(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._body = .screenshot(v)
-          }
-        }()
-        case 20: try {
-          var v: Relay_Content_ScreenSecurityUpdate?
-          var hadOneofValue = false
-          if let current = _storage._body {
-            hadOneofValue = true
-            if case .screenSecurityUpdate(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._body = .screenSecurityUpdate(v)
-          }
-        }()
-        case 21: try {
-          var v: Relay_Content_DeviceInfo?
-          var hadOneofValue = false
-          if let current = _storage._body {
-            hadOneofValue = true
-            if case .deviceInfo(let m) = current {v = m}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._body = .deviceInfo(v)
-          }
-        }()
-        default: break
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try {
+        var v: Relay_Content_TextMessage?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .text(let m) = current {v = m}
         }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .text(v)
+        }
+      }()
+      case 2: try {
+        var v: Relay_Content_ReceiptMessage?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .receipt(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .receipt(v)
+        }
+      }()
+      case 3: try {
+        var v: Relay_Content_TypingMessage?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .typing(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .typing(v)
+        }
+      }()
+      case 4: try {
+        var v: Relay_Content_ReactionMessage?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .reaction(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .reaction(v)
+        }
+      }()
+      case 5: try {
+        var v: Relay_Content_SenderKeyDistribution?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .senderKeyDistribution(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .senderKeyDistribution(v)
+        }
+      }()
+      case 6: try {
+        var v: Relay_Content_GroupUpdate?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .groupUpdate(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .groupUpdate(v)
+        }
+      }()
+      case 7: try {
+        var v: Relay_Content_DeleteMessage?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .delete(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .delete(v)
+        }
+      }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.groupID) }()
+      case 9: try {
+        var v: Relay_Content_ProfileUpdate?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .profile(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .profile(v)
+        }
+      }()
+      case 10: try {
+        var v: Relay_Content_CallMessage?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .call(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .call(v)
+        }
+      }()
+      case 11: try {
+        var v: Relay_Content_EditMessage?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .edit(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .edit(v)
+        }
+      }()
+      case 12: try { try decoder.decodeSingularBytesField(value: &self.padding) }()
+      case 13: try { try decoder.decodeSingularStringField(value: &self.senderAccountID) }()
+      case 14: try { try decoder.decodeSingularUInt32Field(value: &self.senderDeviceID) }()
+      case 15: try { try decoder.decodeSingularInt64Field(value: &self.expiresAfterMs) }()
+      case 16: try { try decoder.decodeSingularStringField(value: &self.syncRecipient) }()
+      case 17: try {
+        var v: Relay_Content_PollMessage?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .poll(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .poll(v)
+        }
+      }()
+      case 18: try {
+        var v: Relay_Content_PollVote?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .pollVote(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .pollVote(v)
+        }
+      }()
+      case 19: try {
+        var v: Relay_Content_ScreenshotAlert?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .screenshot(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .screenshot(v)
+        }
+      }()
+      case 20: try {
+        var v: Relay_Content_ScreenSecurityUpdate?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .screenSecurityUpdate(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .screenSecurityUpdate(v)
+        }
+      }()
+      case 21: try {
+        var v: Relay_Content_DeviceInfo?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .deviceInfo(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .deviceInfo(v)
+        }
+      }()
+      default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every if/case branch local when no optimizations
-      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-      // https://github.com/apple/swift-protobuf/issues/1182
-      switch _storage._body {
-      case .text?: try {
-        guard case .text(let v)? = _storage._body else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
-      }()
-      case .receipt?: try {
-        guard case .receipt(let v)? = _storage._body else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
-      }()
-      case .typing?: try {
-        guard case .typing(let v)? = _storage._body else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
-      }()
-      case .reaction?: try {
-        guard case .reaction(let v)? = _storage._body else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
-      }()
-      case .senderKeyDistribution?: try {
-        guard case .senderKeyDistribution(let v)? = _storage._body else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
-      }()
-      case .groupUpdate?: try {
-        guard case .groupUpdate(let v)? = _storage._body else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
-      }()
-      case .delete?: try {
-        guard case .delete(let v)? = _storage._body else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
-      }()
-      default: break
-      }
-      if !_storage._groupID.isEmpty {
-        try visitor.visitSingularStringField(value: _storage._groupID, fieldNumber: 8)
-      }
-      switch _storage._body {
-      case .profile?: try {
-        guard case .profile(let v)? = _storage._body else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
-      }()
-      case .call?: try {
-        guard case .call(let v)? = _storage._body else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
-      }()
-      case .edit?: try {
-        guard case .edit(let v)? = _storage._body else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
-      }()
-      default: break
-      }
-      if !_storage._padding.isEmpty {
-        try visitor.visitSingularBytesField(value: _storage._padding, fieldNumber: 12)
-      }
-      if !_storage._senderAccountID.isEmpty {
-        try visitor.visitSingularStringField(value: _storage._senderAccountID, fieldNumber: 13)
-      }
-      if _storage._senderDeviceID != 0 {
-        try visitor.visitSingularUInt32Field(value: _storage._senderDeviceID, fieldNumber: 14)
-      }
-      if _storage._expiresAfterMs != 0 {
-        try visitor.visitSingularInt64Field(value: _storage._expiresAfterMs, fieldNumber: 15)
-      }
-      if !_storage._syncRecipient.isEmpty {
-        try visitor.visitSingularStringField(value: _storage._syncRecipient, fieldNumber: 16)
-      }
-      switch _storage._body {
-      case .poll?: try {
-        guard case .poll(let v)? = _storage._body else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
-      }()
-      case .pollVote?: try {
-        guard case .pollVote(let v)? = _storage._body else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
-      }()
-      case .screenshot?: try {
-        guard case .screenshot(let v)? = _storage._body else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 19)
-      }()
-      case .screenSecurityUpdate?: try {
-        guard case .screenSecurityUpdate(let v)? = _storage._body else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 20)
-      }()
-      case .deviceInfo?: try {
-        guard case .deviceInfo(let v)? = _storage._body else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 21)
-      }()
-      default: break
-      }
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    switch self.body {
+    case .text?: try {
+      guard case .text(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    }()
+    case .receipt?: try {
+      guard case .receipt(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    }()
+    case .typing?: try {
+      guard case .typing(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    }()
+    case .reaction?: try {
+      guard case .reaction(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    }()
+    case .senderKeyDistribution?: try {
+      guard case .senderKeyDistribution(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    }()
+    case .groupUpdate?: try {
+      guard case .groupUpdate(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+    }()
+    case .delete?: try {
+      guard case .delete(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+    }()
+    default: break
+    }
+    if !self.groupID.isEmpty {
+      try visitor.visitSingularStringField(value: self.groupID, fieldNumber: 8)
+    }
+    switch self.body {
+    case .profile?: try {
+      guard case .profile(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+    }()
+    case .call?: try {
+      guard case .call(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
+    }()
+    case .edit?: try {
+      guard case .edit(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
+    }()
+    default: break
+    }
+    if !self.padding.isEmpty {
+      try visitor.visitSingularBytesField(value: self.padding, fieldNumber: 12)
+    }
+    if !self.senderAccountID.isEmpty {
+      try visitor.visitSingularStringField(value: self.senderAccountID, fieldNumber: 13)
+    }
+    if self.senderDeviceID != 0 {
+      try visitor.visitSingularUInt32Field(value: self.senderDeviceID, fieldNumber: 14)
+    }
+    if self.expiresAfterMs != 0 {
+      try visitor.visitSingularInt64Field(value: self.expiresAfterMs, fieldNumber: 15)
+    }
+    if !self.syncRecipient.isEmpty {
+      try visitor.visitSingularStringField(value: self.syncRecipient, fieldNumber: 16)
+    }
+    switch self.body {
+    case .poll?: try {
+      guard case .poll(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
+    }()
+    case .pollVote?: try {
+      guard case .pollVote(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
+    }()
+    case .screenshot?: try {
+      guard case .screenshot(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 19)
+    }()
+    case .screenSecurityUpdate?: try {
+      guard case .screenSecurityUpdate(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 20)
+    }()
+    case .deviceInfo?: try {
+      guard case .deviceInfo(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 21)
+    }()
+    default: break
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Relay_Content_Content, rhs: Relay_Content_Content) -> Bool {
-    if lhs._storage !== rhs._storage {
-      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
-        let _storage = _args.0
-        let rhs_storage = _args.1
-        if _storage._body != rhs_storage._body {return false}
-        if _storage._groupID != rhs_storage._groupID {return false}
-        if _storage._padding != rhs_storage._padding {return false}
-        if _storage._senderAccountID != rhs_storage._senderAccountID {return false}
-        if _storage._senderDeviceID != rhs_storage._senderDeviceID {return false}
-        if _storage._expiresAfterMs != rhs_storage._expiresAfterMs {return false}
-        if _storage._syncRecipient != rhs_storage._syncRecipient {return false}
-        return true
-      }
-      if !storagesAreEqual {return false}
-    }
+    if lhs.body != rhs.body {return false}
+    if lhs.groupID != rhs.groupID {return false}
+    if lhs.padding != rhs.padding {return false}
+    if lhs.senderAccountID != rhs.senderAccountID {return false}
+    if lhs.senderDeviceID != rhs.senderDeviceID {return false}
+    if lhs.expiresAfterMs != rhs.expiresAfterMs {return false}
+    if lhs.syncRecipient != rhs.syncRecipient {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1813,73 +1787,139 @@ nonisolated extension Relay_Content_AttachmentPointer: SwiftProtobuf.Message, Sw
 
 nonisolated extension Relay_Content_ProfileUpdate: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ProfileUpdate"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}display_name\0\u{1}avatar\0\u{1}timestamp\0\u{1}status\0\u{1}bio\0\u{1}links\0\u{3}access_key\0\u{3}profile_key\0\u{3}wants_profile\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}display_name\0\u{1}avatar\0\u{1}timestamp\0\u{1}status\0\u{1}bio\0\u{1}links\0\u{3}access_key\0\u{3}profile_key\0\u{3}wants_profile\0\u{1}phone\0\u{1}email\0")
+
+  fileprivate class _StorageClass {
+    var _displayName: String = String()
+    var _avatar: Relay_Content_AttachmentPointer? = nil
+    var _timestamp: Int64 = 0
+    var _status: String = String()
+    var _bio: String = String()
+    var _links: [Relay_Content_ProfileLink] = []
+    var _accessKey: Data = Data()
+    var _profileKey: Data = Data()
+    var _wantsProfile: Bool = false
+    var _phone: String = String()
+    var _email: String = String()
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _displayName = source._displayName
+      _avatar = source._avatar
+      _timestamp = source._timestamp
+      _status = source._status
+      _bio = source._bio
+      _links = source._links
+      _accessKey = source._accessKey
+      _profileKey = source._profileKey
+      _wantsProfile = source._wantsProfile
+      _phone = source._phone
+      _email = source._email
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularStringField(value: &self.displayName) }()
-      case 2: try { try decoder.decodeSingularMessageField(value: &self._avatar) }()
-      case 3: try { try decoder.decodeSingularInt64Field(value: &self.timestamp) }()
-      case 4: try { try decoder.decodeSingularStringField(value: &self.status) }()
-      case 5: try { try decoder.decodeSingularStringField(value: &self.bio) }()
-      case 6: try { try decoder.decodeRepeatedMessageField(value: &self.links) }()
-      case 7: try { try decoder.decodeSingularBytesField(value: &self.accessKey) }()
-      case 8: try { try decoder.decodeSingularBytesField(value: &self.profileKey) }()
-      case 9: try { try decoder.decodeSingularBoolField(value: &self.wantsProfile) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularStringField(value: &_storage._displayName) }()
+        case 2: try { try decoder.decodeSingularMessageField(value: &_storage._avatar) }()
+        case 3: try { try decoder.decodeSingularInt64Field(value: &_storage._timestamp) }()
+        case 4: try { try decoder.decodeSingularStringField(value: &_storage._status) }()
+        case 5: try { try decoder.decodeSingularStringField(value: &_storage._bio) }()
+        case 6: try { try decoder.decodeRepeatedMessageField(value: &_storage._links) }()
+        case 7: try { try decoder.decodeSingularBytesField(value: &_storage._accessKey) }()
+        case 8: try { try decoder.decodeSingularBytesField(value: &_storage._profileKey) }()
+        case 9: try { try decoder.decodeSingularBoolField(value: &_storage._wantsProfile) }()
+        case 10: try { try decoder.decodeSingularStringField(value: &_storage._phone) }()
+        case 11: try { try decoder.decodeSingularStringField(value: &_storage._email) }()
+        default: break
+        }
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    if !self.displayName.isEmpty {
-      try visitor.visitSingularStringField(value: self.displayName, fieldNumber: 1)
-    }
-    try { if let v = self._avatar {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
-    } }()
-    if self.timestamp != 0 {
-      try visitor.visitSingularInt64Field(value: self.timestamp, fieldNumber: 3)
-    }
-    if !self.status.isEmpty {
-      try visitor.visitSingularStringField(value: self.status, fieldNumber: 4)
-    }
-    if !self.bio.isEmpty {
-      try visitor.visitSingularStringField(value: self.bio, fieldNumber: 5)
-    }
-    if !self.links.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.links, fieldNumber: 6)
-    }
-    if !self.accessKey.isEmpty {
-      try visitor.visitSingularBytesField(value: self.accessKey, fieldNumber: 7)
-    }
-    if !self.profileKey.isEmpty {
-      try visitor.visitSingularBytesField(value: self.profileKey, fieldNumber: 8)
-    }
-    if self.wantsProfile != false {
-      try visitor.visitSingularBoolField(value: self.wantsProfile, fieldNumber: 9)
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if !_storage._displayName.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._displayName, fieldNumber: 1)
+      }
+      try { if let v = _storage._avatar {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+      } }()
+      if _storage._timestamp != 0 {
+        try visitor.visitSingularInt64Field(value: _storage._timestamp, fieldNumber: 3)
+      }
+      if !_storage._status.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._status, fieldNumber: 4)
+      }
+      if !_storage._bio.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._bio, fieldNumber: 5)
+      }
+      if !_storage._links.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._links, fieldNumber: 6)
+      }
+      if !_storage._accessKey.isEmpty {
+        try visitor.visitSingularBytesField(value: _storage._accessKey, fieldNumber: 7)
+      }
+      if !_storage._profileKey.isEmpty {
+        try visitor.visitSingularBytesField(value: _storage._profileKey, fieldNumber: 8)
+      }
+      if _storage._wantsProfile != false {
+        try visitor.visitSingularBoolField(value: _storage._wantsProfile, fieldNumber: 9)
+      }
+      if !_storage._phone.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._phone, fieldNumber: 10)
+      }
+      if !_storage._email.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._email, fieldNumber: 11)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Relay_Content_ProfileUpdate, rhs: Relay_Content_ProfileUpdate) -> Bool {
-    if lhs.displayName != rhs.displayName {return false}
-    if lhs._avatar != rhs._avatar {return false}
-    if lhs.timestamp != rhs.timestamp {return false}
-    if lhs.status != rhs.status {return false}
-    if lhs.bio != rhs.bio {return false}
-    if lhs.links != rhs.links {return false}
-    if lhs.accessKey != rhs.accessKey {return false}
-    if lhs.profileKey != rhs.profileKey {return false}
-    if lhs.wantsProfile != rhs.wantsProfile {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._displayName != rhs_storage._displayName {return false}
+        if _storage._avatar != rhs_storage._avatar {return false}
+        if _storage._timestamp != rhs_storage._timestamp {return false}
+        if _storage._status != rhs_storage._status {return false}
+        if _storage._bio != rhs_storage._bio {return false}
+        if _storage._links != rhs_storage._links {return false}
+        if _storage._accessKey != rhs_storage._accessKey {return false}
+        if _storage._profileKey != rhs_storage._profileKey {return false}
+        if _storage._wantsProfile != rhs_storage._wantsProfile {return false}
+        if _storage._phone != rhs_storage._phone {return false}
+        if _storage._email != rhs_storage._email {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1887,7 +1927,7 @@ nonisolated extension Relay_Content_ProfileUpdate: SwiftProtobuf.Message, SwiftP
 
 nonisolated extension Relay_Content_EncryptedProfile: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".EncryptedProfile"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}display_name\0\u{3}avatar_jpeg\0\u{1}timestamp\0\u{1}bio\0\u{1}links\0\u{1}status\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}display_name\0\u{3}avatar_jpeg\0\u{1}timestamp\0\u{1}bio\0\u{1}links\0\u{1}status\0\u{1}phone\0\u{1}email\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1901,6 +1941,8 @@ nonisolated extension Relay_Content_EncryptedProfile: SwiftProtobuf.Message, Swi
       case 4: try { try decoder.decodeSingularStringField(value: &self.bio) }()
       case 5: try { try decoder.decodeRepeatedMessageField(value: &self.links) }()
       case 6: try { try decoder.decodeSingularStringField(value: &self.status) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self.phone) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.email) }()
       default: break
       }
     }
@@ -1925,6 +1967,12 @@ nonisolated extension Relay_Content_EncryptedProfile: SwiftProtobuf.Message, Swi
     if !self.status.isEmpty {
       try visitor.visitSingularStringField(value: self.status, fieldNumber: 6)
     }
+    if !self.phone.isEmpty {
+      try visitor.visitSingularStringField(value: self.phone, fieldNumber: 7)
+    }
+    if !self.email.isEmpty {
+      try visitor.visitSingularStringField(value: self.email, fieldNumber: 8)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1935,6 +1983,8 @@ nonisolated extension Relay_Content_EncryptedProfile: SwiftProtobuf.Message, Swi
     if lhs.bio != rhs.bio {return false}
     if lhs.links != rhs.links {return false}
     if lhs.status != rhs.status {return false}
+    if lhs.phone != rhs.phone {return false}
+    if lhs.email != rhs.email {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -167,6 +167,8 @@ extension MessagingService {
         profile.timestamp = max(myProfileRevision, 1)
         profile.status = myStatus
         profile.bio = myBio
+        profile.phone = myProfilePhone
+        profile.email = myProfileEmail
         profile.links = myLinks.map {
             var l = Relay_Content_ProfileLink()
             l.label = $0.label

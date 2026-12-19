@@ -2039,6 +2039,53 @@ final class MessagingService {
         Self.decodeLinks(UserDefaults.standard.string(forKey: "my.profile.links"))
     }
 
+    // MARK: Phone and email on the profile (off unless chosen)
+
+    static let showPhoneKey = "my.profile.showPhone"
+    static let showEmailKey = "my.profile.showEmail"
+    /// The address shared while Show Email is on, taken from the account when
+    /// it's turned on and kept in step when the account's email changes.
+    static let sharedEmailKey = "my.profile.email"
+
+    var showsPhoneOnProfile: Bool { UserDefaults.standard.bool(forKey: Self.showPhoneKey) }
+    var showsEmailOnProfile: Bool { UserDefaults.standard.bool(forKey: Self.showEmailKey) }
+
+    /// What contacts get: "" unless shown, and unless there is one.
+    var myProfilePhone: String {
+        guard showsPhoneOnProfile else { return "" }
+        return ProfileText.phone(UserDefaults.standard.string(forKey: Self.phoneNumberKey) ?? "") ?? ""
+    }
+    var myProfileEmail: String {
+        guard showsEmailOnProfile else { return "" }
+        return ProfileText.email(UserDefaults.standard.string(forKey: Self.sharedEmailKey) ?? "") ?? ""
+    }
+
+    /// Turns showing the phone number or email on the profile on or off;
+    /// contacts get the change with the next profile update.
+    func setProfileContactVisibility(showPhone: Bool, showEmail: Bool, email: String?) {
+        let oldPhone = myProfilePhone, oldEmail = myProfileEmail
+        UserDefaults.standard.set(showPhone, forKey: Self.showPhoneKey)
+        UserDefaults.standard.set(showEmail, forKey: Self.showEmailKey)
+        if let email { UserDefaults.standard.set(email, forKey: Self.sharedEmailKey) }
+        if !showEmail { UserDefaults.standard.removeObject(forKey: Self.sharedEmailKey) }
+        if myProfilePhone != oldPhone || myProfileEmail != oldEmail { bumpMyProfileRevision() }
+    }
+
+    /// The account's phone number or email changed (or went): contacts who
+    /// were shown the old one get the new one, or none.
+    func accountContactChanged(email: String?? = .none) {
+        let oldEmail = myProfileEmail
+        if case .some(let newEmail) = email {
+            if let newEmail, showsEmailOnProfile {
+                UserDefaults.standard.set(newEmail, forKey: Self.sharedEmailKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.sharedEmailKey)
+                UserDefaults.standard.set(false, forKey: Self.showEmailKey)
+            }
+        }
+        if showsPhoneOnProfile || myProfileEmail != oldEmail { bumpMyProfileRevision() }
+    }
+
     /// Bumps the profile revision if anything changed, so peers get the update.
     func setMyProfileText(status: String, bio: String, links: [ProfileLink]) {
         let s = status.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2131,7 +2178,10 @@ final class MessagingService {
             let profileKey = myProfileKey
             content.profile.profileKey = profileKey
             content.profile.wantsProfile = peerProfileKey(account) == nil
+            content.profile.status = myStatus
             content.profile.bio = myBio
+            content.profile.phone = myProfilePhone
+            content.profile.email = myProfileEmail
             content.profile.links = myLinks.map {
                 var l = Relay_Content_ProfileLink()
                 l.label = $0.label
@@ -2274,7 +2324,8 @@ final class MessagingService {
                 avatarId: avatarId, avatarData: avatarData, revision: revisionToStore,
                 status: profile.status.isEmpty ? nil : profile.status,
                 bio: profile.bio.isEmpty ? nil : profile.bio,
-                linksJSON: linksJSON.isEmpty ? nil : linksJSON
+                linksJSON: linksJSON.isEmpty ? nil : linksJSON,
+                phone: profile.phone, email: profile.email
             )
         } catch {
             log.error("applyPeerProfile: upsertProfile failed: \(PrivacyRedactor.error(error))")
@@ -2319,7 +2370,8 @@ final class MessagingService {
                 revision: max(profile.timestamp, existing?.revision ?? 0),
                 status: status.isEmpty ? nil : status,
                 bio: bio.isEmpty ? nil : bio,
-                linksJSON: linksJSON.isEmpty ? nil : linksJSON
+                linksJSON: linksJSON.isEmpty ? nil : linksJSON,
+                phone: ProfileText.phone(profile.phone), email: ProfileText.email(profile.email)
             )
         } catch {
             log.error("applyFetchedProfile: upsertProfile failed: \(PrivacyRedactor.error(error))")
@@ -2334,6 +2386,17 @@ final class MessagingService {
     func peerStatus(forAccount account: String) -> String {
         if account == credentials.accountId { return "" }
         return ((try? storage.messages.peerProfile(account: account)) ?? nil)?.status ?? ""
+    }
+
+    /// The phone number and email a contact shows on their profile.
+    func peerPhone(forAccount account: String) -> String? {
+        if account == credentials.accountId { return myProfilePhone.isEmpty ? nil : myProfilePhone }
+        return ((try? storage.messages.peerProfile(account: account)) ?? nil)?.phone
+    }
+
+    func peerEmail(forAccount account: String) -> String? {
+        if account == credentials.accountId { return myProfileEmail.isEmpty ? nil : myProfileEmail }
+        return ((try? storage.messages.peerProfile(account: account)) ?? nil)?.email
     }
 
     func peerBio(forAccount account: String) -> String {
@@ -5976,6 +6039,11 @@ final class MessagingService {
         typingResetTasks.removeValue(forKey: conversationId)
         typingConversations.remove(conversationId)
         typingSenders.removeValue(forKey: conversationId)
+    }
+
+    /// The 1:1 chat with `account`, if there is one.
+    func directConversationId(withPeer account: String) -> String? {
+        conversations.first { $0.peerAccount == account && $0.groupId == nil }?.id
     }
 
     private func existingConversation(withPeer account: String) -> String? {

@@ -25,6 +25,7 @@ struct ContactCardView: View {
     @State private var confirmBlock = false
     @State private var showingReport = false
     @State private var photoExpanded = false
+    @State private var showingProfile = false
     @Namespace private var photoNamespace
 
     private var conversation: Conversation? {
@@ -75,7 +76,10 @@ struct ContactCardView: View {
                     VStack(spacing: 10) {
                         InfoHeader(name: displayName, subtitle: username.map { "@\($0)" }) {
                             Button {
-                                withAnimation(.spring(duration: 0.4, bounce: 0.2)) { photoExpanded = true }
+                                // A person's photo opens their profile; Note to
+                                // Self and Relay's notices just show it bigger.
+                                if canBlockOrReport { showingProfile = true }
+                                else { withAnimation(.spring(duration: 0.4, bounce: 0.2)) { photoExpanded = true } }
                             } label: {
                                 AvatarView(
                                     name: displayName, size: 104,
@@ -85,8 +89,18 @@ struct ContactCardView: View {
                                 .opacity(photoExpanded ? 0 : 1)
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("\(displayName)'s photo")
-                            .accessibilityHint("Shows it larger")
+                            .accessibilityLabel(canBlockOrReport ? "\(displayName)'s profile" : "\(displayName)'s photo")
+                            .accessibilityHint(canBlockOrReport ? "Opens their profile" : "Shows it larger")
+                        }
+                        if canBlockOrReport {
+                            Button { showingProfile = true } label: {
+                                Text("View Profile")
+                                    .font(.subheadline.weight(.semibold))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 6)
+                                    .glassCompat(in: .capsule)
+                            }
+                            .buttonStyle(.plain)
                         }
                         if !peerBio.isEmpty {
                             Text(peerBio)
@@ -275,6 +289,9 @@ struct ContactCardView: View {
             } message: {
                 Text("Blocked contacts can't message or call you. You can unblock them later in Profile → Chats → Blocked Contacts.")
             }
+            .navigationDestination(isPresented: $showingProfile) {
+                ProfileView(service: service, account: account, inChat: true)
+            }
             .navigationDestination(isPresented: $showingReport) {
                 ReportContactSheet(service: service, account: account, displayName: displayName, embedded: true)
             }
@@ -370,7 +387,7 @@ struct ContactCardView: View {
 }
 
 /// A contact's photo blown up to fill the width; tap or swipe down to close.
-private struct ExpandedPhoto: View {
+struct ExpandedPhoto: View {
     let name: String
     let imageData: Data?
     let namespace: Namespace.ID

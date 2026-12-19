@@ -432,5 +432,11 @@ enum Schema {
             try db.run("ALTER TABLE messages ADD COLUMN read_at INTEGER;")
             try db.run("PRAGMA user_version = 27;")
         }
+        try step(db, to: 28) {
+            // Phone number and email a contact chose to show on their profile.
+            try db.run("ALTER TABLE profiles ADD COLUMN phone TEXT;")
+            try db.run("ALTER TABLE profiles ADD COLUMN email TEXT;")
+            try db.run("PRAGMA user_version = 28;")
+        }
     }
 }

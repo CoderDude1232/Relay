@@ -88,6 +88,11 @@ struct SettingsView: View {
                         }
                         .tint(.primary)
                     }
+                    NavigationLink {
+                        ProfileView(service: service, account: service.credentials.accountId)
+                    } label: {
+                        SettingsNavRow(systemName: "eye.fill", color: .indigo, title: "See How Others See You")
+                    }
                 }
 
                 // MARK: Categories
@@ -1695,7 +1700,11 @@ private struct EditProfileSheet: View {
     let onDone: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppModel.self) private var model
     @State private var displayNameDraft: String
+    @State private var statusDraft: String
+    @State private var showPhone: Bool
+    @State private var showEmail: Bool
     @State private var bioDraft: String
     @State private var linkDrafts: [ProfileLink]
     @State private var avatarData: Data?
@@ -1711,10 +1720,18 @@ private struct EditProfileSheet: View {
         _displayNameDraft = State(initialValue: service.myDisplayName ?? "")
         _avatarData = State(initialValue: service.myAvatarData)
         _bioDraft = State(initialValue: UserDefaults.standard.string(forKey: "my.profile.bio") ?? "")
+        _statusDraft = State(initialValue: service.myStatus)
+        _showPhone = State(initialValue: service.showsPhoneOnProfile)
+        _showEmail = State(initialValue: service.showsEmailOnProfile)
         _linkDrafts = State(initialValue: service.myLinks)
     }
 
     private static let maxLinks = 5
+
+    private var accountPhone: String? {
+        UserDefaults.standard.string(forKey: MessagingService.phoneNumberKey).flatMap { ProfileText.phone($0) }
+    }
+    private var accountEmail: String? { model.accountEmail.flatMap { ProfileText.email($0) } }
 
     private var previewName: String {
         displayNameDraft.isEmpty ? (service.username ?? "?") : displayNameDraft
@@ -1769,6 +1786,19 @@ private struct EditProfileSheet: View {
                 }
 
                 Section {
+                    TextField("What's on your mind?", text: $statusDraft)
+                        .onChange(of: statusDraft) { _, new in
+                            if new.count > ProfileText.maxStatusLength {
+                                statusDraft = String(new.prefix(ProfileText.maxStatusLength))
+                            }
+                        }
+                } header: {
+                    Text("Status")
+                } footer: {
+                    Text("A short line under your name. End-to-end encrypted.")
+                }
+
+                Section {
                     ZStack(alignment: .topLeading) {
                         if bioDraft.isEmpty {
                             Text("Write something about yourself…")
@@ -1811,6 +1841,39 @@ private struct EditProfileSheet: View {
                     Text("Links")
                 } footer: {
                     Text("Up to \(Self.maxLinks). Shown on your profile card. End-to-end encrypted.")
+                }
+
+                Section {
+                    Toggle(isOn: $showPhone) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Show Phone Number")
+                            Text(accountPhone.map { PhoneNumbers.display($0) } ?? "No phone number on this account")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(accountPhone == nil)
+                    Toggle(isOn: $showEmail) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Show Email")
+                            Text(accountEmail ?? "No email on this account")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(accountEmail == nil)
+                } header: {
+                    Text("Contact Info")
+                } footer: {
+                    Text("Off unless you turn them on. When on, everyone you chat with, including people in your groups, sees it on your profile. End-to-end encrypted.")
+                }
+
+                Section {
+                    NavigationLink {
+                        ProfileView(service: service, account: service.credentials.accountId)
+                    } label: {
+                        Label("See How Others See You", systemImage: "eye")
+                    }
+                } footer: {
+                    Text("Shows your profile as it is now. Save first to include changes.")
                 }
 
                 if avatarData != nil {
@@ -1857,7 +1920,10 @@ private struct EditProfileSheet: View {
         }
         // Sent to peers over the E2EE profile channel; the revision only bumps if
         // something changed.
-        service.setMyProfileText(status: "", bio: bioDraft, links: linkDrafts)
+        service.setMyProfileText(status: ProfileText.status(statusDraft), bio: bioDraft, links: linkDrafts)
+        service.setProfileContactVisibility(showPhone: showPhone && accountPhone != nil,
+                                            showEmail: showEmail && accountEmail != nil,
+                                            email: showEmail ? accountEmail : nil)
         onDone()
         dismiss()
     }

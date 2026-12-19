@@ -246,10 +246,14 @@ public struct ProfileInfo: Sendable, Codable {
     public let profileKey: Data?
     /// The sender has no profile key for us and asks for our profile.
     public let wantsProfile: Bool?
+    /// Phone number and email the sender chose to show on their profile.
+    /// Nil when not shown, and from older clients and queued profiles.
+    public let phone: String?
+    public let email: String?
 
     public init(account: String, displayName: String, avatar: Avatar?, revision: Int64,
                 status: String = "", bio: String = "", links: [Link] = [], accessKey: Data? = nil,
-                profileKey: Data? = nil, wantsProfile: Bool = false) {
+                profileKey: Data? = nil, wantsProfile: Bool = false, phone: String? = nil, email: String? = nil) {
         self.account = account
         self.displayName = displayName
         self.avatar = avatar
@@ -260,6 +264,8 @@ public struct ProfileInfo: Sendable, Codable {
         self.accessKey = accessKey
         self.profileKey = profileKey
         self.wantsProfile = wantsProfile
+        self.phone = phone
+        self.email = email
     }
 }
 
@@ -1037,7 +1043,9 @@ public struct EnvelopeProcessor: @unchecked Sendable {
                     .map { ProfileInfo.Link(label: $0.label, url: $0.url) },
                 accessKey: profile.accessKey.count == 32 ? profile.accessKey : nil,
                 profileKey: profile.profileKey.count == 32 ? profile.profileKey : nil,
-                wantsProfile: profile.wantsProfile
+                wantsProfile: profile.wantsProfile,
+                phone: ProfileText.phone(profile.phone),
+                email: ProfileText.email(profile.email)
             )
             return ProcessedEnvelope(outcome: .applied, peerAccount: attestedAccount, profile: info)
 

@@ -3068,6 +3068,7 @@ private struct MessageRow: View {
     @State private var reminderResult: String?
     @State private var scamKind: ScamKind?
     @State private var safetyKind: SafetyKind?
+    @State private var showingSenderProfile = false
     /// Earlier versions of an edited message, oldest first, while shown
     /// above the current text. Kept here, outside the hosted bubble, so the
     /// row resizes when they appear.
@@ -3288,7 +3289,17 @@ private struct MessageRow: View {
                 } else if !isGroup {
                     // One person: their photo is already in the header.
                 } else if position.closesGroup {
-                    AvatarView(name: rowAvatarName, size: 28, imageData: rowAvatarData)
+                    // Tapping a group member's photo opens their profile.
+                    Button { showingSenderProfile = rowSenderAccount != nil } label: {
+                        AvatarView(name: rowAvatarName, size: 28, imageData: rowAvatarData)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(rowAvatarName)'s profile")
+                    .sheet(isPresented: $showingSenderProfile) {
+                        if let account = rowSenderAccount {
+                            ProfileSheet(service: service, account: account)
+                        }
+                    }
                 } else {
                     Color.clear.frame(width: 28, height: 1)
                 }

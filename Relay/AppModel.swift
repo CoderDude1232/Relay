@@ -984,6 +984,7 @@ final class AppModel {
             )
             try? keychain.storeSecret(JSONEncoder().encode(updated), for: Self.accountSecretName)
         }
+        service.accountContactChanged(email: .some(nil))
     }
 
     /// Creates a passkey for this account and lets it unlock the chat list.
@@ -1223,6 +1224,8 @@ final class AppModel {
             )
             try? keychain.storeSecret(JSONEncoder().encode(updated), for: Self.accountSecretName)
         }
+        // Contacts shown the old address get the new one.
+        service.accountContactChanged(email: .some(ticket.email.isEmpty ? newEmail : ticket.email))
     }
 
     enum LinkingError: LocalizedError {
