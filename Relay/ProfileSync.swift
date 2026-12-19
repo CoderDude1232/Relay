@@ -178,7 +178,8 @@ extension MessagingService {
         let keys = ProfileKeys(key)
         do {
             let identity = try ownIdentityKeyPair()
-            let blob = try Self.sealProfile(profile, avatar: myAvatarData, keys: keys, identity: identity)
+            // readMyAvatar throws on a failed read: no upload without a photo we have.
+            let blob = try Self.sealProfile(profile, avatar: try readMyAvatar(), keys: keys, identity: identity)
             try await apiClient.putProfile(id: keys.id, writeSecret: write, blob: blob)
             setProfileKV(Self.myProfileUploadedKV, marker)
             writeKVInt(Self.myProfileUploadedAtKV, Int64(Date().timeIntervalSince1970))

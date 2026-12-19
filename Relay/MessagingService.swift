@@ -2014,9 +2014,13 @@ final class MessagingService {
 
     /// Already downscaled by the caller. Stored locally in kv.
     var myAvatarData: Data? {
-        (try? storage.database.query(
-            "SELECT value FROM kv WHERE key = 'me:avatar'"
-        ).first?.first?.data).flatMap { $0 }
+        try? readMyAvatar()
+    }
+
+    /// Our photo, nil if we have none; throws if the database couldn't be
+    /// read, so a profile isn't sent out without a photo we do have.
+    func readMyAvatar() throws -> Data? {
+        try storage.database.query("SELECT value FROM kv WHERE key = 'me:avatar'").first?.first?.data ?? nil
     }
 
     func setMyAvatarData(_ data: Data?) {
@@ -2241,7 +2245,9 @@ final class MessagingService {
 
     /// Uploads the avatar once per revision and caches the pointer.
     private func currentAvatarPointer() async throws -> Relay_Content_AttachmentPointer? {
-        guard let data = myAvatarData else { return nil }
+        // Throws on a failed read, so the send waits rather than telling every
+        // contact we removed our photo.
+        guard let data = try readMyAvatar() else { return nil }
         let rev = myProfileRevision
         // The relay deletes attachments after 14 days, so an older upload is
         // made again rather than handed out dead.
@@ -2415,8 +2421,16 @@ final class MessagingService {
         if account == credentials.accountId { return myAvatarData }
         if avatarCache.keys.contains(account) { return avatarCache[account] ?? nil }
         // Their Relay profile photo first, then the photo in the user's Contacts.
-        let data = ((try? storage.messages.peerProfile(account: account)) ?? nil)?.avatarData
-            ?? contactLink(forAccount: account)?.thumbnail
+        let profile: StoredProfile?
+        do {
+            profile = try storage.messages.peerProfile(account: account)
+        } catch {
+            // A failed read (the extension holding the database, say) isn't
+            // "no photo": don't remember it, or the photo stays gone until
+            // they change their profile.
+            return contactLink(forAccount: account)?.thumbnail
+        }
+        let data = profile?.avatarData ?? contactLink(forAccount: account)?.thumbnail
         if avatarCache.count >= 200 { avatarCache.removeAll() }
         avatarCache[account] = data
         return data
