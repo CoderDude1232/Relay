@@ -184,6 +184,7 @@ final class AppModel {
     }
 
     func boot() async {
+        await DebugLogSetting.configure()
         refreshFallbackHost()  // also starts listening for switches
         Self.removeRetiredICloudBackup()
         if proxyMonitorTask == nil { startProxyMonitor() }
@@ -1516,6 +1517,7 @@ final class AppModel {
         if let bundleId = Bundle.main.bundleIdentifier {
             UserDefaults.standard.removePersistentDomain(forName: bundleId)
         }
+        DebugLogSetting.apply()
         ChatFolderStore.shared.reload()
         CallLinkStore.shared.clearAll()
         MyStickerStore.shared.wipe()

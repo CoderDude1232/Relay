@@ -322,7 +322,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         Self.current = self
-        Task { await DebugLogSetting.apply() }
         RelayTips.configure()
         AppActivity.start()
         Supporter.shared.start()

@@ -14,28 +14,31 @@ import UniformTypeIdentifiers
 /// Whether this iPhone keeps a debug log. Off unless the user turns it on,
 /// except in TestFlight (and debug) builds, where testers get one ready for
 /// their bug reports. Kept per device; sign-out resets it to the default.
-nonisolated enum DebugLogSetting {
+@MainActor enum DebugLogSetting {
     private static let key = "relay.debugLog.enabled"
+    private static var enabledByDefault = false
 
-    static var userChoice: Bool? { UserDefaults.standard.object(forKey: key) as? Bool }
+    static var isEnabled: Bool {
+        (UserDefaults.standard.object(forKey: key) as? Bool) ?? enabledByDefault
+    }
 
     /// At launch, before the database opens.
-    static func apply() async {
-        let on: Bool
-        if let userChoice {
-            on = userChoice
-        } else {
-            on = await isTestBuild()
-        }
-        DebugLog.shared.setEnabled(on)
+    static func configure() async {
+        enabledByDefault = await isTestBuild()
+        apply()
+    }
+
+    /// Also called after sign-out clears the persisted choice.
+    static func apply() {
+        DebugLog.shared.setEnabled(isEnabled)
     }
 
     static func set(_ on: Bool) {
         UserDefaults.standard.set(on, forKey: key)
-        DebugLog.shared.setEnabled(on)
+        apply()
     }
 
-    static func isTestBuild() async -> Bool {
+    private static func isTestBuild() async -> Bool {
         #if DEBUG
         return true
         #else
@@ -69,7 +72,7 @@ struct DebugLogView: View {
             Section {
                 Toggle(isOn: Binding(get: { isOn }, set: { on in
                     isOn = on
-                    Task.detached { DebugLogSetting.set(on) }
+                    DebugLogSetting.set(on)
                     if !on { entries = [] }
                 })) {
                     HStack(spacing: 14) {
@@ -121,11 +124,7 @@ struct DebugLogView: View {
 
     /// Off the main thread: it waits on the database.
     private func reload() async {
-        if let choice = DebugLogSetting.userChoice {
-            isOn = choice
-        } else {
-            isOn = await DebugLogSetting.isTestBuild()
-        }
+        isOn = DebugLogSetting.isEnabled
         entries = await Task.detached { DebugLog.shared.entries() }.value
     }
 

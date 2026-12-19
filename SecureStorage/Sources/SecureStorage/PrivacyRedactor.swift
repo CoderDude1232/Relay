@@ -15,6 +15,9 @@ import Foundation
 public enum PrivacyRedactor {
     public static let redacted = "<redacted>"
 
+    // Interpolating an error can expose its stored fields. Bare usernames and
+    // group names have no reliable pattern, so omit them at the logging site
+    // or provide a safe description on the error type.
     /// Applied in order; a template may keep a captured prefix.
     private static let rules: [(NSRegularExpression, String)] = [
         // NSError userInfo paths and URLs (values may contain spaces).
