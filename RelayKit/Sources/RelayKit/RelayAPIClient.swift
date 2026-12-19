@@ -1406,8 +1406,9 @@ public struct RelayAPIClient: Sendable {
         let (data, response) = if let answered { answered } else { try await fetch(request, on: session) }
         guard let http = response as? HTTPURLResponse else { throw RelayAPIError.malformedResponse }
         guard (200..<300).contains(http.statusCode) else {
-            struct ErrorBody: Decodable { let error: String }
-            let message = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error ?? ""
+            struct ErrorBody: Decodable { let error: String; let rule: String? }
+            let errorBody = try? JSONDecoder().decode(ErrorBody.self, from: data)
+            let message = errorBody?.error ?? ""
             if http.statusCode == 403 {
                 struct ForbiddenBody: Decodable { let stepUp: StepUpRequired }
                 if let forbidden = try? JSONDecoder().decode(ForbiddenBody.self, from: data) { throw forbidden.stepUp }
@@ -1420,7 +1421,7 @@ public struct RelayAPIClient: Sendable {
                 let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
                 throw RelayAPIError.rateLimited(message: message, retryAfter: retryAfter)
             }
-            RelayDeviceCheck.noteRefusal(status: http.statusCode, message: message)
+            RelayDeviceCheck.noteRefusal(status: http.statusCode, message: message, rule: errorBody?.rule)
             throw RelayAPIError.http(status: http.statusCode, message: message)
         }
         return (data, http.statusCode)

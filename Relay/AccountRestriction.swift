@@ -26,6 +26,62 @@ enum AccountRestriction: Equatable {
     }
 }
 
+/// "iPhone" or "iPad", for the blocked screen's wording.
+enum DeviceName {
+    static var current: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
+}
+
+/// Which rule the relay says was broken, kept in this device's Keychain
+/// next to DeviceAppeal so it outlives sign-out and the account.
+nonisolated enum RestrictionRule {
+    private static let query: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword,
+        kSecAttrService: "app.relaymsg.restriction-rule",
+        kSecAttrAccount: "rule",
+    ]
+
+    static func load() -> String? {
+        var q = query
+        q[kSecReturnData] = true
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func save(_ rule: String?) {
+        SecItemDelete(query as CFDictionary)
+        guard let rule, let data = rule.data(using: .utf8) else { return }
+        var q = query
+        q[kSecValueData] = data
+        q[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(q as CFDictionary, nil)
+    }
+
+    static func title(_ rule: String) -> String {
+        switch ReportReason(rawValue: rule) {
+        case .spam: "Spam"
+        case .harassment: "Harassment or bullying"
+        case .inappropriate: "Inappropriate content"
+        case .impersonation: "Pretending to be someone else"
+        case .childSafety: "Child safety"
+        case .violence: "Threats of violence"
+        case .other, nil: "Breaking Relay's rules"
+        }
+    }
+
+    static func explanation(_ rule: String) -> String {
+        switch ReportReason(rawValue: rule) {
+        case .spam: "Sending unwanted messages in bulk, scams or advertising."
+        case .harassment: "Repeatedly targeting, insulting or threatening someone."
+        case .inappropriate: "Sending sexual, violent or other content people didn't want."
+        case .impersonation: "Posing as another person or organisation."
+        case .childSafety: "Content or behaviour that puts children at risk."
+        case .violence: "Threatening to hurt people."
+        case .other, nil: "The account was reported and Relay found it broke the rules."
+        }
+    }
+}
+
 /// Gives RelayKit this iPhone's DeviceCheck tokens. The simulator has none.
 enum DeviceCheckTokens {
     static func install() {
@@ -87,19 +143,38 @@ struct AccountRestrictedView: View {
 
     var body: some View {
         VStack(spacing: 20) {
-            Image(systemName: restriction == .suspended ? "hand.raised.fill" : "iphone.slash")
+            Image(systemName: restriction == .suspended ? "hand.raised.fill" : DeviceName.current == "iPad" ? "nosign" : "iphone.slash")
                 .font(.system(size: 52, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Text(restriction == .suspended ? "Account Suspended" : "This iPhone Can't Use Relay")
+            Text(restriction == .suspended ? "Account Suspended" : "This \(DeviceName.current) Can't Use Relay")
                 .font(.title2.weight(.bold))
                 .multilineTextAlignment(.center)
             Text(restriction == .suspended
                  ? "Relay has suspended this account after reports that it broke the rules. While it's suspended you can't send or receive messages or make calls.\n\nYou can still delete the account."
-                 : "Relay has blocked this iPhone after an account on it broke the rules. Signing up or in again won't work on it, even after reinstalling the app.\n\nIf you got this iPhone second-hand, or think it's a mistake, you can ask for a review.")
+                 : "Relay has blocked this \(DeviceName.current) after an account on it broke the rules. Signing up or in again won't work on it, even after reinstalling the app.\n\nIf you got this \(DeviceName.current) second-hand, or think it's a mistake, you can ask for a review.")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            if let rule = model.restrictionRule {
+                VStack(spacing: 4) {
+                    Text("Reason")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .textCase(.uppercase)
+                    Text(RestrictionRule.title(rule))
+                        .font(.headline)
+                    Text(RestrictionRule.explanation(rule))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .multilineTextAlignment(.center)
+                .padding(14)
+                .frame(maxWidth: .infinity)
+                .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 14, style: .continuous))
+                .accessibilityElement(children: .combine)
+            }
             if let errorMessage {
                 Text(errorMessage)
                     .font(.footnote)
@@ -186,9 +261,9 @@ struct AccountRestrictedView: View {
         .confirmationDialog("Delete your Relay account?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete Account", role: .destructive) { Task { await deleteAccount() } }
         } message: {
-            Text("Your account, its devices and its messages on the server are erased, and this iPhone signs out. This can't be undone.")
+            Text("Your account, its devices and its messages on the server are erased, and this \(DeviceName.current) signs out. This can't be undone.")
         }
-        .confirmationDialog("Delete Relay's data on this iPhone?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
+        .confirmationDialog("Delete Relay's data on this \(DeviceName.current)?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
             Button("Delete Data and Sign Out", role: .destructive) {
                 model.accountRestriction = nil
                 model.signOut(removeFromServer: false)
@@ -203,7 +278,7 @@ struct AccountRestrictedView: View {
         switch appealStatus {
         case "open": return "Your review request is waiting. Check back later."
         case "declined": return "Your review request was declined."
-        case "approved": return "Approved. Unblocking this iPhone…"
+        case "approved": return "Approved. Unblocking this \(DeviceName.current)…"
         default: return nil
         }
     }
@@ -276,10 +351,10 @@ private struct DeviceAppealForm: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("For example, where you got this iPhone", text: $message, axis: .vertical)
+                    TextField("For example, where you got this \(DeviceName.current)", text: $message, axis: .vertical)
                         .lineLimit(4...10)
                 } footer: {
-                    Text("Relay reviews blocked iPhones by hand. The request comes from this iPhone; Relay can't see who used it before.")
+                    Text("Relay reviews blocked devices by hand. The request comes from this \(DeviceName.current); Relay can't see who used it before.")
                 }
                 if let errorMessage {
                     Section { Text(errorMessage).foregroundStyle(.red) }
@@ -315,7 +390,7 @@ private struct DeviceAppealForm: View {
             onSent(appeal)
             dismiss()
         } catch RelayAPIError.http(409, _) {
-            errorMessage = "This iPhone isn't blocked any more. Close this and try signing in again."
+            errorMessage = "This \(DeviceName.current) isn't blocked any more. Close this and try signing in again."
         } catch {
             errorMessage = FriendlyError.message(for: error)
         }

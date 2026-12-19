@@ -304,3 +304,27 @@ func TestReportAttachments(t *testing.T) {
 		t.Fatalf("child-safety attachments = %+v, %v", described, err)
 	}
 }
+
+func TestRestrictionRule(t *testing.T) {
+	env := newTestEnv(t)
+	hal := env.registerAs(uniqueUsername("rule-hal"), "password-hal")
+	if err := env.api.store.SetAccountSuspended(hal.accountID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.api.store.SetRestrictionRule(hal.accountID, "spam"); err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]string
+	env.doJSON("GET", "/v1/devices", hal.authUser(), hal.password, nil, http.StatusForbidden, &body)
+	if body["error"] != "account suspended" || body["rule"] != "spam" {
+		t.Fatalf("refusal = %v", body)
+	}
+	// Lifting the suspension forgets the rule.
+	if err := env.api.store.SetAccountSuspended(hal.accountID, 0); err != nil {
+		t.Fatal(err)
+	}
+	dev, err := env.api.store.DeviceByID(hal.accountID, 1)
+	if err != nil || dev.Suspended || dev.RestrictionRule != "" {
+		t.Fatalf("after unsuspending: %+v, %v", dev, err)
+	}
+}

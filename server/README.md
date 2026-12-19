@@ -119,7 +119,13 @@ authenticated request from it (REST and the WebSocket upgrade) gets
 the step-up routes it may need (`POST /v1/accounts/me/two-step/challenge`,
 `…/two-step/verify`, `…/account-password/evaluate`), `DELETE
 /v1/devices/{id}` and `PUT /v1/devices/auth-key`. Suspending closes the
-account's sockets (close reason `account suspended`). Mail to the account
+account's sockets (close reason `account suspended`). When the admin's
+action named the rule broken (the report's reason, sent by the panel as
+`{"rule": "spam"}` on `suspend`, `ban` and `block-devices`), the 403 adds it:
+`{"error":"account suspended","rule":"spam"}`, and an authenticated `device
+not allowed` carries the device's block rule, else its account's. Sign-in
+refusals can't: nothing links a banned device to an account any more.
+Unsuspending or unblocking clears the rule. Mail to the account
 still queues. A sender certificate it already holds keeps working for
 sealed sends until it expires.
 

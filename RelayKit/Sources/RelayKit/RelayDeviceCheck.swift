@@ -14,7 +14,9 @@ public actor RelayDeviceCheck {
 
     /// Posted when the relay refuses a request because the account is
     /// suspended or this device is banned. `userInfo["reason"]` is the
-    /// relay's error string ("account suspended" or "device not allowed").
+    /// relay's error string ("account suspended" or "device not allowed");
+    /// `userInfo["rule"]`, when the relay says, the rule broken (a report
+    /// reason such as "spam").
     public static let restricted = Notification.Name("RelayDeviceCheck.restricted")
     public static let accountSuspended = "account suspended"
     public static let deviceNotAllowed = "device not allowed"
@@ -67,11 +69,13 @@ public actor RelayDeviceCheck {
     }
 
     /// Called with each refused request's error string.
-    nonisolated static func noteRefusal(status: Int, message: String) {
+    nonisolated static func noteRefusal(status: Int, message: String, rule: String? = nil) {
         guard status == 403, message == accountSuspended || message == deviceNotAllowed else { return }
         // The next request carries a token, so a pending ban or block can
         // mark this device with Apple.
         Task { await shared.sendNextTime() }
-        NotificationCenter.default.post(name: restricted, object: nil, userInfo: ["reason": message])
+        var info: [String: String] = ["reason": message]
+        if let rule { info["rule"] = rule }
+        NotificationCenter.default.post(name: restricted, object: nil, userInfo: info)
     }
 }

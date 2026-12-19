@@ -32,6 +32,10 @@ func IsIdentityBanned(err error) bool {
 }
 
 var banMigrations = []string{
+	// Which rule a suspended or banned account, or a blocked device, broke
+	// (a report reason, e.g. "spam"), so the app can say why. '' = not said.
+	`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS restriction_rule TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE devices ADD COLUMN IF NOT EXISTS block_rule TEXT NOT NULL DEFAULT ''`,
 	// Each identifier is kept only as SHA-256(kind || 0 || value); the values
 	// are already keyed hashes (email, phone) or opaque ids.
 	`CREATE TABLE IF NOT EXISTS banned_identifiers (
@@ -228,8 +232,25 @@ func (s *Store) BlockedDevices(accountID string, deviceIDs []uint32) ([]BanDevic
 // UnblockDevice lets a blocked device back in (its DeviceCheck bit was
 // cleared by an approved review).
 func (s *Store) UnblockDevice(accountID string, deviceID uint32) error {
-	_, err := s.db.Exec(context.Background(), `UPDATE devices SET device_check_marked = FALSE, device_ban_pending = FALSE
-		WHERE account_id = $1 AND device_id = $2`, accountID, deviceID)
+	_, err := s.db.Exec(context.Background(), `UPDATE devices SET device_check_marked = FALSE, device_ban_pending = FALSE,
+		block_rule = '' WHERE account_id = $1 AND device_id = $2`, accountID, deviceID)
+	return err
+}
+
+// SetRestrictionRule records which rule a suspended or banned account broke.
+func (s *Store) SetRestrictionRule(accountID, rule string) error {
+	_, err := s.db.Exec(context.Background(), `UPDATE accounts SET restriction_rule = $1 WHERE id = $2`, rule, accountID)
+	return err
+}
+
+// SetDeviceBlockRule records which rule got some of an account's devices blocked.
+func (s *Store) SetDeviceBlockRule(accountID string, deviceIDs []uint32, rule string) error {
+	ids := make([]int64, len(deviceIDs))
+	for i, d := range deviceIDs {
+		ids[i] = int64(d)
+	}
+	_, err := s.db.Exec(context.Background(), `UPDATE devices SET block_rule = $1
+		WHERE account_id = $2 AND device_id = ANY($3)`, rule, accountID, ids)
 	return err
 }
 

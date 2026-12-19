@@ -730,6 +730,10 @@ type Device struct {
 	// set); DeviceBlockPending: blocked, but not marked with Apple yet.
 	DeviceBlocked      bool
 	DeviceBlockPending bool
+	// RestrictionRule is the rule the suspended or banned account broke;
+	// BlockRule the one this blocked device's account broke ('' = not said).
+	RestrictionRule string
+	BlockRule       string
 }
 
 // CreateAccount registers a new account and its primary device (device 1).
@@ -1635,10 +1639,11 @@ func (s *Store) Authenticate(accountID string, deviceID uint32, password string)
 	var authPublicKey []byte
 	var suspendedAt, banPendingAt int64
 	var marked, blockPending bool
+	var restrictionRule, blockRule string
 	err := s.db.QueryRow(ctx, `SELECT d.password_hash, d.registration_id, COALESCE(d.mailbox_id, ''), d.auth_public_key, a.suspended_at, a.ban_pending_at,
-		d.device_check_marked, d.device_ban_pending
+		d.device_check_marked, d.device_ban_pending, a.restriction_rule, d.block_rule
 		FROM devices d JOIN accounts a ON a.id = d.account_id WHERE d.account_id = $1 AND d.device_id = $2`,
-		accountID, deviceID).Scan(&hash, &regID, &mailboxID, &authPublicKey, &suspendedAt, &banPendingAt, &marked, &blockPending)
+		accountID, deviceID).Scan(&hash, &regID, &mailboxID, &authPublicKey, &suspendedAt, &banPendingAt, &marked, &blockPending, &restrictionRule, &blockRule)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrAuthFailed
 	}
@@ -1650,7 +1655,8 @@ func (s *Store) Authenticate(accountID string, deviceID uint32, password string)
 	}
 	return &Device{AccountID: accountID, DeviceID: deviceID, MailboxID: mailboxID, RegistrationID: regID, AuthPublicKey: authPublicKey,
 		Suspended: suspendedAt != 0, BanPending: banPendingAt != 0,
-		DeviceBlocked: marked || blockPending, DeviceBlockPending: blockPending && !marked}, nil
+		DeviceBlocked: marked || blockPending, DeviceBlockPending: blockPending && !marked,
+		RestrictionRule: restrictionRule, BlockRule: blockRule}, nil
 }
 
 // DeviceByID returns the device row without checking a password, for
@@ -1662,10 +1668,11 @@ func (s *Store) DeviceByID(accountID string, deviceID uint32) (*Device, error) {
 	var authPublicKey []byte
 	var suspendedAt, banPendingAt int64
 	var marked, blockPending bool
+	var restrictionRule, blockRule string
 	err := s.db.QueryRow(ctx, `SELECT d.registration_id, COALESCE(d.mailbox_id, ''), d.auth_public_key, a.suspended_at, a.ban_pending_at,
-		d.device_check_marked, d.device_ban_pending
+		d.device_check_marked, d.device_ban_pending, a.restriction_rule, d.block_rule
 		FROM devices d JOIN accounts a ON a.id = d.account_id WHERE d.account_id = $1 AND d.device_id = $2`,
-		accountID, deviceID).Scan(&regID, &mailboxID, &authPublicKey, &suspendedAt, &banPendingAt, &marked, &blockPending)
+		accountID, deviceID).Scan(&regID, &mailboxID, &authPublicKey, &suspendedAt, &banPendingAt, &marked, &blockPending, &restrictionRule, &blockRule)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrAuthFailed
 	}
@@ -1674,13 +1681,16 @@ func (s *Store) DeviceByID(accountID string, deviceID uint32) (*Device, error) {
 	}
 	return &Device{AccountID: accountID, DeviceID: deviceID, MailboxID: mailboxID, RegistrationID: regID, AuthPublicKey: authPublicKey,
 		Suspended: suspendedAt != 0, BanPending: banPendingAt != 0,
-		DeviceBlocked: marked || blockPending, DeviceBlockPending: blockPending && !marked}, nil
+		DeviceBlocked: marked || blockPending, DeviceBlockPending: blockPending && !marked,
+		RestrictionRule: restrictionRule, BlockRule: blockRule}, nil
 }
 
 // SetAccountSuspended suspends the account (at = unix ms) or lifts the
 // suspension (at = 0). ErrNotFound if there's no such account.
 func (s *Store) SetAccountSuspended(accountID string, at int64) error {
-	tag, err := s.db.Exec(context.Background(), `UPDATE accounts SET suspended_at = $1 WHERE id = $2`, at, accountID)
+	// Lifting it forgets the rule too.
+	tag, err := s.db.Exec(context.Background(), `UPDATE accounts SET suspended_at = $1::bigint,
+		restriction_rule = CASE WHEN $1::bigint = 0 THEN '' ELSE restriction_rule END WHERE id = $2`, at, accountID)
 	if err != nil {
 		return err
 	}

@@ -235,13 +235,16 @@ func (m *memStore) SetReportStatus(_ context.Context, id, status string) error {
 type fakeAccounts struct {
 	store *memStore
 	calls []string
+	// rules are the rules sent with suspend, ban and block_devices.
+	rules []string
 	fail  bool
 }
 
-func (f *fakeAccounts) AccountAction(_ context.Context, id, action string) (string, error) {
+func (f *fakeAccounts) AccountAction(_ context.Context, id, action, rule string) (string, error) {
 	if f.fail {
 		return "", errors.New("relayd down")
 	}
+	f.rules = append(f.rules, rule)
 	f.calls = append(f.calls, action+" "+id)
 	m := f.store
 	m.mu.Lock()
@@ -318,10 +321,11 @@ func (m *memStore) ReportDevices(_ context.Context, accountID string) ([]ReportD
 	return append([]ReportDevice(nil), m.devices[accountID]...), nil
 }
 
-func (f *fakeAccounts) BlockDevices(_ context.Context, accountID string, devices []uint32) (string, error) {
+func (f *fakeAccounts) BlockDevices(_ context.Context, accountID string, devices []uint32, rule string) (string, error) {
 	if f.fail {
 		return "", errors.New("relayd down")
 	}
+	f.rules = append(f.rules, rule)
 	f.calls = append(f.calls, fmt.Sprintf("block_devices %s %v", accountID, devices))
 	m := f.store
 	m.mu.Lock()

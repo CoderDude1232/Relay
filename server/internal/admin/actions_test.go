@@ -62,6 +62,10 @@ func TestSuspendNeedsReasonCSRFAndPasskey(t *testing.T) {
 	if len(h.accounts.calls) != 1 || h.accounts.calls[0] != "suspend "+reportedID {
 		t.Fatalf("relayd calls = %v", h.accounts.calls)
 	}
+	// The person is told the report's reason, not the admin's note.
+	if len(h.accounts.rules) != 1 || h.accounts.rules[0] != "harassment" {
+		t.Fatalf("rules sent = %v", h.accounts.rules)
+	}
 	last := h.store.audit[len(h.store.audit)-1]
 	if last.Action != ActionAccountSuspended || last.Target != reportedID ||
 		!strings.Contains(last.Detail, "repeated spam") || !strings.Contains(last.Detail, "Owner key") {

@@ -236,11 +236,12 @@ func (s *Server) handleActionFinish(w http.ResponseWriter, r *http.Request) {
 	var note string
 	switch a.action {
 	case "block_devices":
-		note, err = s.accounts.BlockDevices(ctx, a.account, a.devices)
+		note, err = s.accounts.BlockDevices(ctx, a.account, a.devices, rep.Reason)
 	case "unblock_devices":
 		note, err = s.accounts.UnblockDevices(ctx, a.account, a.devices)
 	default:
-		note, err = s.accounts.AccountAction(ctx, a.account, a.action)
+		// The report's reason is what the person is told they broke.
+		note, err = s.accounts.AccountAction(ctx, a.account, a.action, rep.Reason)
 	}
 	if err != nil {
 		detail := a.action + ": " + err.Error()

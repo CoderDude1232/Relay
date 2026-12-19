@@ -95,7 +95,7 @@ func (s *Server) checkDeviceToken(w http.ResponseWriter, r *http.Request, dev *s
 	token := deviceToken(r)
 	if s.deviceCheck == nil || token == "" {
 		if dev.DeviceBlocked {
-			httpError(w, http.StatusForbidden, errDeviceNotAllowed)
+			restrictedError(w, errDeviceNotAllowed, deviceRule(dev))
 			return true
 		}
 		return false
@@ -121,7 +121,7 @@ func (s *Server) checkDeviceToken(w http.ResponseWriter, r *http.Request, dev *s
 				}
 			}()
 		}
-		httpError(w, http.StatusForbidden, errDeviceNotAllowed)
+		restrictedError(w, errDeviceNotAllowed, deviceRule(dev))
 		return true
 	}
 	if dev.DeviceBlocked {
@@ -138,7 +138,7 @@ func (s *Server) checkDeviceToken(w http.ResponseWriter, r *http.Request, dev *s
 				return false
 			}
 		}
-		httpError(w, http.StatusForbidden, errDeviceNotAllowed)
+		restrictedError(w, errDeviceNotAllowed, deviceRule(dev))
 		return true
 	}
 	banned, err := s.deviceCheck.Banned(ctx, token)
@@ -146,10 +146,19 @@ func (s *Server) checkDeviceToken(w http.ResponseWriter, r *http.Request, dev *s
 		return false
 	}
 	if banned {
-		httpError(w, http.StatusForbidden, errDeviceNotAllowed)
+		restrictedError(w, errDeviceNotAllowed, deviceRule(dev))
 		return true
 	}
 	return false
+}
+
+// deviceRule is the rule shown when dev is refused: its own block's, else
+// its account's ban.
+func deviceRule(dev *store.Device) string {
+	if dev.DeviceBlocked && dev.BlockRule != "" {
+		return dev.BlockRule
+	}
+	return dev.RestrictionRule
 }
 
 // BanResult is the admin socket's answer to a ban.
@@ -212,12 +221,16 @@ func (s *Server) handleAdminBlockDevices(w http.ResponseWriter, r *http.Request)
 	}
 	var req struct {
 		Devices []uint32 `json:"devices"`
+		Rule    string   `json:"rule"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req); err != nil || len(req.Devices) == 0 || len(req.Devices) > 64 {
 		httpError(w, http.StatusBadRequest, "devices required")
 		return
 	}
 	devices, err := s.store.BeginDeviceBlock(id, req.Devices)
+	if err == nil && validReportReasons[req.Rule] {
+		err = s.store.SetDeviceBlockRule(id, req.Devices, req.Rule)
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		httpError(w, http.StatusNotFound, "no such devices")
 		return
@@ -312,6 +325,12 @@ func (s *Server) handleAdminBan(w http.ResponseWriter, r *http.Request) {
 	if !adminAccountIDPattern.MatchString(id) {
 		httpError(w, http.StatusBadRequest, "bad account id")
 		return
+	}
+	rule := adminRule(r)
+	if rule != "" {
+		if err := s.store.SetRestrictionRule(id, rule); err != nil {
+			slog.Error("admin socket: recording the ban's rule failed", "err", privlog.Error(err))
+		}
 	}
 	res, err := s.banAccount(r.Context(), id)
 	switch {

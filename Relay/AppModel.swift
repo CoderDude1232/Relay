@@ -64,7 +64,14 @@ final class AppModel {
     var removedFromAccount = false
     /// Set when the relay says the account is suspended or this iPhone is
     /// banned; ContentView covers the app with AccountRestrictedView.
-    var accountRestriction: AccountRestriction?
+    var accountRestriction: AccountRestriction? {
+        didSet { if accountRestriction == nil { restrictionRule = nil } }
+    }
+    /// The rule the relay says was broken (a report reason), remembered on
+    /// this device so a banned iPhone still shows it after its account is gone.
+    var restrictionRule: String? = RestrictionRule.load() {
+        didSet { RestrictionRule.save(restrictionRule) }
+    }
 
     /// A new device about to join an account asks the user to confirm it.
     struct LinkConfirmation: Identifiable {

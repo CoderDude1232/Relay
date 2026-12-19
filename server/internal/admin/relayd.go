@@ -24,9 +24,10 @@ type StatusSource interface {
 // "suspend", "unsuspend", "delete" or "ban". The note says how a ban went.
 // errNotFound when relayd has no such account.
 type AccountActions interface {
-	AccountAction(ctx context.Context, accountID, action string) (note string, err error)
+	// rule is the report reason shown to the person ("" = none).
+	AccountAction(ctx context.Context, accountID, action, rule string) (note string, err error)
 	// BlockDevices blocks some of an account's devices, leaving the account.
-	BlockDevices(ctx context.Context, accountID string, devices []uint32) (note string, err error)
+	BlockDevices(ctx context.Context, accountID string, devices []uint32, rule string) (note string, err error)
 	// UnblockDevices undoes a block.
 	UnblockDevices(ctx context.Context, accountID string, devices []uint32) (note string, err error)
 	// AppealAction approves or declines a banned iPhone's appeal.
@@ -69,8 +70,8 @@ func (s *SocketStatus) Status(ctx context.Context) (*api.AdminStatus, error) {
 }
 
 // BlockDevices asks relayd to block some of an account's devices.
-func (s *SocketStatus) BlockDevices(ctx context.Context, accountID string, devices []uint32) (string, error) {
-	status, body, err := s.devicesCall(ctx, accountID, "block-devices", devices)
+func (s *SocketStatus) BlockDevices(ctx context.Context, accountID string, devices []uint32, rule string) (string, error) {
+	status, body, err := s.devicesCall(ctx, accountID, "block-devices", devices, rule)
 	if err != nil {
 		return "", err
 	}
@@ -94,7 +95,7 @@ func (s *SocketStatus) BlockDevices(ctx context.Context, accountID string, devic
 
 // UnblockDevices asks relayd to undo a block.
 func (s *SocketStatus) UnblockDevices(ctx context.Context, accountID string, devices []uint32) (string, error) {
-	status, body, err := s.devicesCall(ctx, accountID, "unblock-devices", devices)
+	status, body, err := s.devicesCall(ctx, accountID, "unblock-devices", devices, "")
 	if err != nil {
 		return "", err
 	}
@@ -116,10 +117,10 @@ func (s *SocketStatus) UnblockDevices(ctx context.Context, accountID string, dev
 	}
 }
 
-func (s *SocketStatus) devicesCall(ctx context.Context, accountID, op string, devices []uint32) (int, []byte, error) {
+func (s *SocketStatus) devicesCall(ctx context.Context, accountID, op string, devices []uint32, rule string) (int, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	payload, _ := json.Marshal(map[string]any{"devices": devices})
+	payload, _ := json.Marshal(map[string]any{"devices": devices, "rule": rule})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://relayd/accounts/"+url.PathEscape(accountID)+"/"+op, bytes.NewReader(payload))
 	if err != nil {
 		return 0, nil, err
@@ -194,13 +195,15 @@ func banNote(res api.BanResult) string {
 
 // AccountAction asks relayd to suspend, unsuspend or delete an account.
 // Deleting can take a while (history blobs), so it gets a longer timeout.
-func (s *SocketStatus) AccountAction(ctx context.Context, accountID, action string) (string, error) {
+func (s *SocketStatus) AccountAction(ctx context.Context, accountID, action, rule string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://relayd/accounts/"+url.PathEscape(accountID)+"/"+action, nil)
+	payload, _ := json.Marshal(map[string]string{"rule": rule})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://relayd/accounts/"+url.PathEscape(accountID)+"/"+action, bytes.NewReader(payload))
 	if err != nil {
 		return "", err
 	}
+	req.Header.Set("Content-Type", "application/json")
 	client := *s.client
 	client.Timeout = 0 // the context bounds it
 	resp, err := client.Do(req)

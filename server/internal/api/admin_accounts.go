@@ -6,7 +6,9 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -36,15 +38,40 @@ func (s *Server) refuseSuspended(w http.ResponseWriter, r *http.Request, dev *st
 	if !dev.Suspended || allowedWhileSuspended[r.Pattern] {
 		return false
 	}
-	httpError(w, http.StatusForbidden, errAccountSuspended)
+	restrictedError(w, errAccountSuspended, dev.RestrictionRule)
 	return true
+}
+
+// restrictedError is a 403 for a suspended account or refused device, with
+// the rule it broke when one was recorded, so the app can say why.
+func restrictedError(w http.ResponseWriter, msg, rule string) {
+	if rule == "" {
+		httpError(w, http.StatusForbidden, msg)
+		return
+	}
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": msg, "rule": rule})
+}
+
+// adminRule reads the optional {"rule": "..."} body of an admin action: a
+// report reason, or "" if missing or unknown.
+func adminRule(r *http.Request) string {
+	var req struct {
+		Rule string `json:"rule"`
+	}
+	if r.Body == nil || json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req) != nil || !validReportReasons[req.Rule] {
+		return ""
+	}
+	return req.Rule
 }
 
 var adminAccountIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 func (s *Server) mountAdminAccountRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /accounts/{id}/suspend", s.adminAccount(func(ctx context.Context, id string) error {
+	mux.HandleFunc("POST /accounts/{id}/suspend", s.adminAccountRule(func(ctx context.Context, id, rule string) error {
 		if err := s.store.SetAccountSuspended(id, time.Now().UnixMilli()); err != nil {
+			return err
+		}
+		if err := s.store.SetRestrictionRule(id, rule); err != nil {
 			return err
 		}
 		s.hub.DisconnectAccount(id, errAccountSuspended)
@@ -59,6 +86,14 @@ func (s *Server) mountAdminAccountRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /accounts/{id}/unblock-devices", s.handleAdminUnblockDevices)
 	mux.HandleFunc("POST /appeals/{id}/approve", s.handleAdminAppeal(true))
 	mux.HandleFunc("POST /appeals/{id}/decline", s.handleAdminAppeal(false))
+}
+
+// adminAccountRule is adminAccount for an action that names the rule broken.
+func (s *Server) adminAccountRule(act func(ctx context.Context, id, rule string) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rule := adminRule(r)
+		s.adminAccount(func(ctx context.Context, id string) error { return act(ctx, id, rule) })(w, r)
+	}
 }
 
 func (s *Server) adminAccount(act func(ctx context.Context, id string) error) http.HandlerFunc {
