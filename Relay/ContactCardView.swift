@@ -92,16 +92,6 @@ struct ContactCardView: View {
                             .accessibilityLabel(canBlockOrReport ? "\(displayName)'s profile" : "\(displayName)'s photo")
                             .accessibilityHint(canBlockOrReport ? "Opens their profile" : "Shows it larger")
                         }
-                        if canBlockOrReport {
-                            Button { showingProfile = true } label: {
-                                Text("View Profile")
-                                    .font(.subheadline.weight(.semibold))
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 6)
-                                    .glassCompat(in: .capsule)
-                            }
-                            .buttonStyle(.plain)
-                        }
                         if !peerBio.isEmpty {
                             Text(peerBio)
                                 .font(.callout)
