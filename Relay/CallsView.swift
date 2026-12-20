@@ -370,7 +370,7 @@ private struct NewCallSheet: View {
             .filter {
                 !$0.isGroup && !$0.isRequest && !panic.isHidden($0.id)
                     && $0.peerAccount != service.noteToSelfAccount
-                    && $0.peerAccount != service.relayOfficialAccount
+                    && !service.isRelayOfficial($0.peerAccount)
                     && !service.isBlocked($0.peerAccount)
             }
             .compactMap { conv -> (account: String, name: String)? in

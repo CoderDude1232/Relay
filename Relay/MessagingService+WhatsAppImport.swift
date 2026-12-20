@@ -26,7 +26,7 @@ extension MessagingService {
     /// groups for either.
     func importTargets(for export: WhatsAppExport) -> [Conversation] {
         conversations.filter { conv in
-            conv.accepted && conv.peerAccount != Self.relayOfficialAccount
+            conv.accepted && !isRelayOfficial(conv.peerAccount)
                 && conv.peerAccount != credentials.accountId
                 && (conv.isGroup || !export.isGroup)
         }

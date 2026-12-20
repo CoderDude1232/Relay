@@ -139,7 +139,7 @@ nonisolated struct StartRelayCallIntent: AppIntent {
                     await callManager.startGroupCall(groupId: group.id, groupName: group.name,
                                                      participants: others, kind: kind)
                 } else if let peer = service.conversations.first(where: { $0.id == id })?.peerAccount,
-                          peer != service.noteToSelfAccount, peer != service.relayOfficialAccount {
+                          peer != service.noteToSelfAccount, !service.isRelayOfficial(peer) {
                     await callManager.startCall(peerAccount: peer, peerName: name, kind: kind)
                 }
             }

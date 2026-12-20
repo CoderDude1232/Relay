@@ -238,7 +238,7 @@ extension MessagingService {
               ageMs < 7 * 86_400_000
         else { return nil }
         let conversation = conversations.first { $0.id == conversationId }
-        if let peer = conversation?.peerAccount, peer == Self.relayOfficialAccount {
+        if let peer = conversation?.peerAccount, isRelayOfficial(peer) {
             return nil
         }
         guard let kind = SafetyCheck.ruleVerdict(message.body, outgoing: message.isOutgoing,

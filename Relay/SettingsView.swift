@@ -164,6 +164,19 @@ struct SettingsView: View {
                     .tint(.primary)
                     .sheet(isPresented: $showingSupporter) { SupporterView() }
                     }
+                    if service.relayTeamChat {
+                        Button {
+                            let id = service.ensureRelayAccount()
+                            if !id.isEmpty { model.pendingNotificationConversationId = id }
+                        } label: {
+                            HStack(spacing: 14) {
+                                SettingsIcon(systemName: "checkmark.seal.fill", color: .blue)
+                                Text("Contact Relay Team").foregroundStyle(.primary)
+                            }
+                        }
+                        .tint(.primary)
+                        .accessibilityHint("Opens your end-to-end encrypted chat with the Relay team.")
+                    }
                     Link(destination: LegalLinks.feedbackMail) {
                         SettingsExternalRow(systemName: "envelope.fill", color: .blue, title: "Send Feedback")
                     }
@@ -1733,6 +1746,8 @@ private struct EditProfileSheet: View {
     }
     private var accountEmail: String? { model.accountEmail.flatMap { ProfileText.email($0) } }
 
+    private var displayNameReserved: Bool { service.isNameReservedForMe(displayNameDraft) }
+
     private var previewName: String {
         displayNameDraft.isEmpty ? (service.username ?? "?") : displayNameDraft
     }
@@ -1779,7 +1794,7 @@ private struct EditProfileSheet: View {
                 } header: {
                     Text("Name")
                 } footer: {
-                    if ReservedNames.isReserved(displayNameDraft) {
+                    if displayNameReserved {
                         Text("That display name is reserved. Please choose another.")
                             .foregroundStyle(.orange)
                     }
@@ -1891,7 +1906,7 @@ private struct EditProfileSheet: View {
                         ProgressView()
                     } else {
                         Button("Save") { saveAndDismiss() }.bold()
-                            .disabled(ReservedNames.isReserved(displayNameDraft))
+                            .disabled(displayNameReserved)
                     }
                 }
             }

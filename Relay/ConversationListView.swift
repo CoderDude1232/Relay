@@ -38,7 +38,7 @@ struct ConversationListView: View {
     /// Chats with real people (not Note to Self or Relay's notices).
     private var peopleChatCount: Int {
         service.conversations.filter {
-            $0.peerAccount != service.noteToSelfAccount && $0.peerAccount != service.relayOfficialAccount && !$0.isRequest
+            $0.peerAccount != service.noteToSelfAccount && !service.isRelayOfficial($0.peerAccount) && !$0.isRequest
         }.count
     }
     /// The chat a drag is hovering over, and a drop waiting for confirmation.
@@ -1548,7 +1548,7 @@ private struct NewChatSheet: View {
     private var searchablePeople: [Conversation] {
         service.conversations
             .filter { !$0.isGroup && !$0.isRequest && !$0.archived
-                && $0.peerAccount != service.noteToSelfAccount && $0.peerAccount != service.relayOfficialAccount
+                && $0.peerAccount != service.noteToSelfAccount && !service.isRelayOfficial($0.peerAccount)
                 && !PanicModeManager.shared.isHidden($0.id) }
             .sorted { ($0.lastMessageAt ?? 0) > ($1.lastMessageAt ?? 0) }
     }
@@ -1963,7 +1963,7 @@ private struct ConversationRow: View {
     /// A message request whose messages look like a scam (ScamCheck.swift).
     var scamFlagged = false
 
-    private var isRelayOfficial: Bool { conversation.peerAccount == service.relayOfficialAccount }
+    private var isRelayOfficial: Bool { service.isRelayOfficial(conversation.peerAccount) }
 
     private var displayName: String {
         if isRelayOfficial { return "Relay" }

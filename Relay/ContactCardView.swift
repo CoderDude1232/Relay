@@ -35,7 +35,7 @@ struct ContactCardView: View {
     private var isNoteToSelf: Bool { account == service.noteToSelfAccount }
     /// Block/Report don't apply to Note to Self or the local Relay notices account.
     private var canBlockOrReport: Bool {
-        !account.isEmpty && !isNoteToSelf && account != service.relayOfficialAccount
+        !account.isEmpty && !isNoteToSelf && !service.isRelayOfficial(account)
     }
     private var displayName: String { service.displayName(forAccount: account) }
     private var username: String? { service.username(forAccount: account) }

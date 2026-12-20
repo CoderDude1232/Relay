@@ -2042,11 +2042,24 @@ final class MessagingService {
     /// Note to Self uses the user's own account id.
     var noteToSelfAccount: String { credentials.accountId }
 
-    /// Peer id of the read-only "Relay" system chat for account notices. The
-    /// `relay` username is reserved server-side so it can't be impersonated.
-    static let relayOfficialAccount = "relay.official"
+    /// Peer id of the local, read-only "Relay" chat, used until the Relay Team
+    /// account exists. The `relay` username is reserved server-side so it
+    /// can't be impersonated.
+    static let relayLocalAccount = "relay.official"
     static let relayOfficialUsername = "relay"
-    var relayOfficialAccount: String { Self.relayOfficialAccount }
+    /// The official Relay chat's peer: the Relay Team account (`RelayTeam`)
+    /// once it exists, so the chat is a real, end-to-end encrypted one; the
+    /// local read-only chat before that, and on the team's own devices.
+    var relayOfficialAccount: String {
+        if let team = RelayTeam.accountId, team != credentials.accountId { return team }
+        return Self.relayLocalAccount
+    }
+    /// Whether the official chat is the Relay Team's, so it can be replied to.
+    var relayTeamChat: Bool { relayOfficialAccount != Self.relayLocalAccount }
+    /// The official chat's peer, under either id.
+    func isRelayOfficial(_ account: String) -> Bool {
+        account == Self.relayLocalAccount || account == relayOfficialAccount
+    }
 
     func group(for conversationId: String) -> StoredGroup? {
         try? groupForConversation(conversationId)
@@ -2065,7 +2078,7 @@ final class MessagingService {
     /// "You", then nickname, then username, then a short account prefix.
     /// Cached to keep DB reads out of render.
     func displayName(forAccount account: String) -> String {
-        if account == Self.relayOfficialAccount { return "Relay" }
+        if isRelayOfficial(account) { return "Relay" }
         if account == credentials.accountId { return "You" }
         if account.hasPrefix(Self.importedSenderPrefix) { return String(account.dropFirst(Self.importedSenderPrefix.count)) }
         if let cached = nameCache[account] { return cached }
@@ -2165,10 +2178,16 @@ final class MessagingService {
         ).first?.first?.data).flatMap { $0 }.flatMap { String(bytes: $0, encoding: .utf8) }
     }
 
+    /// Reserved names are refused, except on the Relay Team account itself,
+    /// which may call itself Relay.
+    func isNameReservedForMe(_ name: String) -> Bool {
+        ReservedNames.isReserved(name) && !RelayTeam.isTeam(credentials.accountId)
+    }
+
     func setMyDisplayName(_ name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         // Peers would blank it anyway (ProfileText.name).
-        guard !trimmed.isEmpty, trimmed != myDisplayName, !ReservedNames.isReserved(trimmed) else { return }
+        guard !trimmed.isEmpty, trimmed != myDisplayName, !isNameReservedForMe(trimmed) else { return }
         try? storage.database.run(
             "INSERT OR REPLACE INTO kv (key, value) VALUES ('me:name', ?)",
             [.blob(Data(trimmed.utf8))]
@@ -2311,7 +2330,7 @@ final class MessagingService {
             .compactMap { $0.groupId }
             .compactMap { try? storage.messages.group(id: $0) }
             .flatMap { $0.members }
-        let excluded: Set<String> = [credentials.accountId, relayOfficialAccount]
+        let excluded: Set<String> = [credentials.accountId, Self.relayLocalAccount]
         let allPeers = Set(dmPeers + groupMembers)
             .filter { !excluded.contains($0) && !isBlocked($0) }
         guard !allPeers.isEmpty else { return }
@@ -3888,7 +3907,7 @@ final class MessagingService {
     /// A group id must be a random UUID that can't be mistaken for an account:
     /// group and 1:1 conversations share one key space.
     static func isValidGroupId(_ id: String, ownAccount: String) -> Bool {
-        UUID(uuidString: id) != nil && id != ownAccount && id != relayOfficialAccount
+        UUID(uuidString: id) != nil && id != ownAccount && id != relayLocalAccount && !RelayTeam.isTeam(id)
     }
 
     private func sendGroupUpdateCustom(
@@ -5021,7 +5040,7 @@ final class MessagingService {
         Task { await markVisibleMessagesRead(in: conversationId) }
         // The official Relay chat and Note to Self have no real peer to poll,
         // pre-warm a session with, or send a profile to.
-        let localOnlyPeers: Set<String> = [relayOfficialAccount, noteToSelfAccount]
+        let localOnlyPeers: Set<String> = [Self.relayLocalAccount, noteToSelfAccount]
         if let peer = resolvedPeerAccount(for: conversationId), localOnlyPeers.contains(peer) {
             stopPresencePolling()
             return
@@ -5097,7 +5116,7 @@ final class MessagingService {
         // System lines and the Relay chat have nobody to receipt.
         let receiptable = unread.filter { $0.senderAccount != Self.systemSender }
         let peer = try? peerAccount(for: conversationId)
-        let hasRealPeer = peer != relayOfficialAccount && peer != noteToSelfAccount
+        let hasRealPeer = peer != Self.relayLocalAccount && peer != noteToSelfAccount
         // Our other devices mark the chat read too, whatever the receipt setting.
         if hasRealPeer, let upTo = unread.map(\.timestamp).max() {
             var sync = Relay_Content_Content()
@@ -5359,7 +5378,7 @@ final class MessagingService {
     func effectiveScreenHidden(_ conversationId: String) -> Bool {
         if let group = group(for: conversationId) { return group.screenSecurity }
         guard let conv = conversations.first(where: { $0.id == conversationId }) else { return true }
-        if conv.peerAccount == noteToSelfAccount || conv.peerAccount == relayOfficialAccount { return false }
+        if conv.peerAccount == noteToSelfAccount || isRelayOfficial(conv.peerAccount) { return false }
         return conv.screenSecurity || conv.peerScreenSecurity
     }
 
@@ -5405,7 +5424,7 @@ final class MessagingService {
     /// Sent regardless of the hide setting.
     func sendScreenshotAlert(conversationId: String) {
         guard let conv = conversations.first(where: { $0.id == conversationId }) else { return }
-        if conv.peerAccount == noteToSelfAccount || conv.peerAccount == relayOfficialAccount { return }
+        if conv.peerAccount == noteToSelfAccount || conv.peerAccount == Self.relayLocalAccount { return }
         let ts = Int64(Date().timeIntervalSince1970 * 1000)
         var content = Relay_Content_Content()
         content.screenshot.timestamp = ts
@@ -5549,14 +5568,28 @@ final class MessagingService {
 
     // MARK: - Official Relay account
 
-    /// Local and read-only. Posts a welcome on first creation.
+    /// The official Relay chat, made if needed. Posts a welcome on first
+    /// creation. Once the Relay Team account exists, the local chat moves to
+    /// it, notices included, and can be replied to.
     @discardableResult
     func ensureRelayAccount() -> String {
+        if relayTeamChat {
+            _ = try? storage.messages.rekeyConversation(fromPeer: Self.relayLocalAccount, toPeer: relayOfficialAccount)
+        }
         guard let id = try? storage.messages.conversation(
             withPeer: relayOfficialAccount, username: Self.relayOfficialUsername
         ) else { return "" }
-        // The Relay chat holds only Relay notices; strip stray system lines.
-        if let existing = try? allMessages(in: id) {
+        if relayTeamChat {
+            try? storage.messages.setConversationAccepted(id, accepted: true)
+            if !UserDefaults.standard.bool(forKey: "relay.official.teamIntro") {
+                UserDefaults.standard.set(true, forKey: "relay.official.teamIntro")
+                UserDefaults.standard.set(true, forKey: "relay.official.welcomed")
+                insertRelayMessage(
+                    "You can now message the Relay team here. Ask a question, follow up on a report, or tell us something's wrong. Messages in this chat are end-to-end encrypted like any other chat, and only the Relay team can read them. The ✓ means it's really Relay: no other account can show it.",
+                    conversationId: id)
+            }
+        } else if let existing = try? allMessages(in: id) {
+            // The local Relay chat holds only Relay notices; strip stray system lines.
             for m in existing where m.senderAccount == Self.systemSender {
                 try? storage.messages.deleteMessage(id: m.id)
             }
@@ -5938,7 +5971,7 @@ final class MessagingService {
             recipients = group.members.filter { $0 != credentials.accountId && !isBlocked($0) }
             syncPeer = group.id
         } else if let peer = resolvedPeerAccount(for: conversationId),
-                  peer != noteToSelfAccount, peer != relayOfficialAccount,
+                  peer != noteToSelfAccount, peer != Self.relayLocalAccount,
                   !(ephemeral && isBlocked(peer)) {
             recipients = [peer]
             syncPeer = peer

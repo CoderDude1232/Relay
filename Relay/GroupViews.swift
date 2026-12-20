@@ -39,7 +39,7 @@ struct NewGroupView: View {
         return service.conversations.compactMap { c in
             guard !c.isGroup,
                   c.peerAccount != service.noteToSelfAccount,
-                  c.peerAccount != service.relayOfficialAccount,
+                  !service.isRelayOfficial(c.peerAccount),
                   !service.isBlocked(c.peerAccount),
                   seen.insert(c.peerAccount).inserted,
                   let username = service.username(forAccount: c.peerAccount),
@@ -667,7 +667,7 @@ struct AddGroupMembersView: View {
         return service.conversations.compactMap { c in
             guard !c.isGroup,
                   c.peerAccount != service.noteToSelfAccount,
-                  c.peerAccount != service.relayOfficialAccount,
+                  !service.isRelayOfficial(c.peerAccount),
                   !members.contains(c.peerAccount),
                   !service.isBlocked(c.peerAccount),
                   seen.insert(c.peerAccount).inserted,

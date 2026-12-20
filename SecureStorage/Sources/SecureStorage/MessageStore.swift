@@ -365,6 +365,32 @@ public final class MessageStore: @unchecked Sendable {
         return id
     }
 
+    /// Moves a 1:1 chat from one peer id to another, its messages included
+    /// (those from the old id become the new one's). If the new peer already
+    /// has a chat, the old chat's messages join it. Returns the chat's id, or
+    /// nil if there was nothing to move.
+    @discardableResult
+    public func rekeyConversation(fromPeer old: String, toPeer new: String) throws -> String? {
+        guard let oldId = try db.query(
+            "SELECT id FROM conversations WHERE peer_account = ? AND group_id IS NULL", [.text(old)]
+        ).first?.first?.string else { return nil }
+        let existing = try db.query(
+            "SELECT id FROM conversations WHERE peer_account = ? AND group_id IS NULL", [.text(new)]
+        ).first?.first?.string
+        try db.transaction {
+            try db.run("UPDATE messages SET sender_account = ? WHERE conversation_id = ? AND sender_account = ?",
+                       [.text(new), .text(oldId), .text(old)])
+            if let existing {
+                try db.run("UPDATE messages SET conversation_id = ? WHERE conversation_id = ?", [.text(existing), .text(oldId)])
+                try db.run("DELETE FROM reactions WHERE conversation_id = ?", [.text(oldId)])
+                try db.run("DELETE FROM conversations WHERE id = ?", [.text(oldId)])
+            } else {
+                try db.run("UPDATE conversations SET peer_account = ?, accepted = 1 WHERE id = ?", [.text(new), .text(oldId)])
+            }
+        }
+        return existing ?? oldId
+    }
+
     public func setConversationAccepted(_ conversationId: String, accepted: Bool) throws {
         try db.run("UPDATE conversations SET accepted = ? WHERE id = ?", [.integer(accepted ? 1 : 0), .text(conversationId)])
     }

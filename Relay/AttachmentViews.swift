@@ -885,7 +885,7 @@ struct ForwardPickerView: View {
     @State private var isSending = false
 
     private var conversations: [Conversation] {
-        service.conversations.filter { !$0.archived && $0.peerAccount != service.relayOfficialAccount }
+        service.conversations.filter { !$0.archived && !service.isRelayOfficial($0.peerAccount) }
     }
 
     var body: some View {

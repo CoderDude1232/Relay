@@ -74,6 +74,15 @@ func (s *Server) mountAdminAccountRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /accounts/{id}/ban", s.handleAdminBan)
 	mux.HandleFunc("POST /accounts/{id}/block-devices", s.handleAdminBlockDevices)
 	mux.HandleFunc("POST /accounts/{id}/unblock-devices", s.handleAdminUnblockDevices)
+	// Refreshes an account's discovery entries after its username was
+	// changed by hand (the Relay Team account's reserved @relay).
+	mux.HandleFunc("POST /accounts/{id}/reindex", s.adminAccount(func(ctx context.Context, id string) error {
+		if _, err := s.store.LookupUsername(id); err != nil {
+			return err
+		}
+		s.reindexAccount(id)
+		return nil
+	}))
 	mux.HandleFunc("POST /appeals/{id}/approve", s.handleAdminAppeal(true))
 	mux.HandleFunc("POST /appeals/{id}/decline", s.handleAdminAppeal(false))
 }

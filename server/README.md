@@ -388,7 +388,10 @@ fields instead. The chat-list blob's password slot uses a different derivation
 **Reserved usernames.** Nobody can take a name the app uses for you or its own
 chats, or one that would pass for staff or the system: `you`, `me`, `notetoself`,
 `system`, `admin`, `support`, `official`, `deleted` and similar, and anything
-starting with `relay`. Names are compared after lower-casing, reading look-alike
+containing `relay`. The one exception is the Relay Team account, whose `relay`
+username is set by hand (then `POST /accounts/{id}/reindex` on the admin socket
+refreshes its directory entries); the app gives the official chat and its ✓ only to
+that account's id, built into the app (`RelayCore/RelayTeam.swift`). Names are compared after lower-casing, reading look-alike
 digits and symbols as letters (`0`→o, `1`→i/l, `3`→e, `@`→a, …) and dropping
 everything but letters, so `Note_To_Self` and `re1ay` count. Registration, OAuth
 and passkey sign-up and rename answer `409 "username already taken"`, and

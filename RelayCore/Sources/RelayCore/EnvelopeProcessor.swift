@@ -682,7 +682,10 @@ public struct EnvelopeProcessor: @unchecked Sendable {
                 return id
             }
             // Someone we've never chatted with starts a message request.
-            return try storage.messages.conversation(withPeer: attestedAccount, accepted: attestedAccount == ownAccountId)
+            // The Relay Team's chat is never a message request.
+            return try storage.messages.conversation(
+                withPeer: attestedAccount,
+                accepted: attestedAccount == ownAccountId || RelayTeam.isTeam(attestedAccount))
         }
 
         // Edits and unsends name their target by timestamp only, so apply them

@@ -185,7 +185,9 @@ struct ChatView: View {
         guard isGroup, let account = service.typingSenders[conversationId] else { return peerAvatar }
         return service.peerAvatarData(forAccount: account)
     }
-    private var isRelayOfficial: Bool { conversation?.peerAccount == service.relayOfficialAccount }
+    private var isRelayOfficial: Bool { conversation.map { service.isRelayOfficial($0.peerAccount) } ?? false }
+    /// The official chat is read-only until the Relay Team account exists.
+    private var isReadOnlyRelay: Bool { isRelayOfficial && !service.relayTeamChat }
     /// The 1:1 peer if blocked. The composer is replaced with an unblock bar,
     /// since sends to a blocked peer are dropped.
     private var blockedPeer: String? {
@@ -924,7 +926,7 @@ struct ChatView: View {
                 if !smartReplies.isEmpty && !isRequest {
                     smartReplyStrip
                 }
-                if isRelayOfficial {
+                if isReadOnlyRelay {
                     // A capsule rather than a full-width strip: a material
                     // background runs into the safe area, under the iPad sidebar.
                     Label("You can't reply to Relay", systemImage: "checkmark.seal.fill")
@@ -2439,7 +2441,7 @@ struct ChatView: View {
 
     /// Whether this chat currently has a composer to attach to.
     private var acceptsDrops: Bool {
-        !isRelayOfficial && !isRequest && blockedPeer == nil && !isAnnounceOnlyBlocked
+        !isReadOnlyRelay && !isRequest && blockedPeer == nil && !isAnnounceOnlyBlocked
             && !isSelectingMessages && !recorder.isRecording && !isNoteToSelf
     }
 

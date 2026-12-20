@@ -67,6 +67,6 @@ public enum ReservedNames {
         if isBlocked(name) { return true }
         let n = normalized(name)
         let ln = n.replacingOccurrences(of: "i", with: "l")
-        return names.contains(n) || names.contains(ln) || n.hasPrefix("relay") || ln.hasPrefix("relay")
+        return names.contains(n) || names.contains(ln) || n.contains("relay") || ln.contains("relay")
     }
 }

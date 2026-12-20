@@ -110,7 +110,7 @@ extension MessagingService {
     ) -> BackupSnapshot {
         var snapshot = exportBackupSnapshot()
         snapshot.conversations = snapshot.conversations.compactMap { conv in
-            guard conv.accepted != false, conv.peerAccount != Self.relayOfficialAccount else { return nil }
+            guard conv.accepted != false, conv.peerAccount != Self.relayLocalAccount else { return nil }
             let messages: [BackupSnapshot.Message] = conv.messages.compactMap { message in
                 guard !message.body.hasPrefix(locationPrefix) else { return nil }
                 var m = message
