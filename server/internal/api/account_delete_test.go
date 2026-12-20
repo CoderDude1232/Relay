@@ -296,7 +296,7 @@ func TestReportAttachments(t *testing.T) {
 	env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
 		"reportedAccount": hal.accountID, "reason": "terrorism", "messages": []string{"(photo)"},
 		"attachments": []map[string]any{{"message": 0, "contentType": "image/jpeg", "size": 3000, "sha256": sum,
-			"md5": "0123456789abcdef0123456789abcdef", "pdq": sum}},
+			"md5": "0123456789abcdef0123456789abcdef", "pdq": sum, "pdqCrops": []string{strings.Repeat("1", 64), strings.Repeat("2", 64)}}},
 	}, http.StatusNoContent, nil)
 	// Malformed ones are refused.
 	for _, bad := range []map[string]any{
@@ -305,6 +305,9 @@ func TestReportAttachments(t *testing.T) {
 		{"contentType": "image/jpeg", "size": 1, "sha256": "xyz"},
 		{"contentType": "image/jpeg", "size": 1, "md5": sum},
 		{"contentType": "image/jpeg", "size": 1, "pdq": "0123456789abcdef0123456789abcdef"},
+		{"contentType": "image/jpeg", "size": 1, "pdqCrops": []string{sum}}, // crops without the photo's hash
+		{"contentType": "image/jpeg", "size": 1, "pdq": sum, "pdqCrops": []string{"XYZ"}},
+		{"contentType": "image/jpeg", "size": 1, "pdq": sum, "pdqCrops": []string{sum, sum, sum, sum, sum, sum, sum, sum, sum}},
 	} {
 		env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
 			"reportedAccount": gus.accountID, "reason": "spam", "messages": []string{"x"},
@@ -333,7 +336,8 @@ func TestReportAttachments(t *testing.T) {
 			withHashes = a
 		}
 	}
-	if len(withHashes) != 1 || withHashes[0].PDQ != sum || withHashes[0].MD5 != "0123456789abcdef0123456789abcdef" {
+	if len(withHashes) != 1 || withHashes[0].PDQ != sum || withHashes[0].MD5 != "0123456789abcdef0123456789abcdef" ||
+		withHashes[0].PDQCrops != strings.Repeat("1", 64)+" "+strings.Repeat("2", 64) {
 		t.Fatalf("fingerprints not stored: %+v", withHashes)
 	}
 }

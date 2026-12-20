@@ -56,7 +56,7 @@
         {{if $.MatchesErr}}<p class="error">Couldn't check this report's files against the known list.</p>
         {{else if $.Matches}}
         <ul class="records">
-          {{range $.Matches}}<li><strong>File {{inc .Index}}</strong> matches entry #{{.KnownID}} · {{.CategoryLabel}} · {{if eq .Kind "pdq"}}PDQ, {{.Distance}} of 256 bits apart{{else if eq .Kind "md5"}}MD5, identical file{{else}}SHA-256, identical file{{end}}{{if .Source}} · {{.Source}}{{end}}{{if .Note}} · {{.Note}}{{end}}</li>{{end}}
+          {{range $.Matches}}<li><strong>File {{inc .Index}}</strong> matches entry #{{.KnownID}} · {{.CategoryLabel}} · {{if eq .Kind "pdq"}}PDQ, {{.Distance}} of 256 bits apart{{if .Cropped}}, a cropped copy{{end}}{{else if eq .Kind "md5"}}MD5, identical file{{else}}SHA-256, identical file{{end}}{{if .Source}} · {{.Source}}{{end}}{{if .Note}} · {{.Note}}{{end}}</li>{{end}}
         </ul>
         {{else if .AttachmentCount}}<p class="muted small">No file in this report matches the <a href="/fingerprints">known-fingerprints list</a>. New entries are checked against it too.</p>
         {{else}}<p class="muted small">This report has no files.</p>{{end}}
@@ -240,14 +240,14 @@
     {{else}}<a href="/reports/{{.ReportID}}/attachments/{{.A.Index}}">Download file</a>{{end}}
   {{else}}<span class="pill">No copy kept</span>{{end}}
   <div class="muted small">{{.A.ContentType}}{{if .A.Filename}} · {{.A.Filename}}{{end}} · {{bytes .A.Size}}{{if .A.SHA256}}<br><span class="mono">SHA-256 {{.A.SHA256}}</span>{{end}}{{if .A.MD5}}<br><span class="mono">MD5 {{.A.MD5}}</span>{{end}}{{if .A.PDQ}}<br><span class="mono">PDQ {{.A.PDQ}}</span>{{end}}</div>
-  {{range .Matches}}<span class="pill bad">Known match: #{{.KnownID}}{{if eq .Kind "pdq"}}, {{.Distance}} bits apart{{end}}</span>{{end}}
+  {{range .Matches}}<span class="pill bad">Known match: #{{.KnownID}}{{if eq .Kind "pdq"}}, {{.Distance}} bits apart{{if .Cropped}}, cropped{{end}}{{end}}</span>{{end}}
   {{if or .A.SHA256 .A.PDQ}}
   <details class="add-fingerprint">
     <summary>Add to known list</summary>
     <form method="post" action="/fingerprints/add" class="stack small">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <input type="hidden" name="report" value="{{.ReportID}}">
-      {{if .A.PDQ}}<input type="hidden" name="value_pdq" value="{{.A.PDQ}}">{{end}}
+      {{if .A.PDQ}}<input type="hidden" name="value_pdq" value="{{.A.PDQ}}"><input type="hidden" name="value_pdq_crops" value="{{.A.PDQCrops}}">{{end}}
       {{if .A.SHA256}}<input type="hidden" name="value_sha256" value="{{.A.SHA256}}">{{end}}
       {{if .A.MD5}}<input type="hidden" name="value_md5" value="{{.A.MD5}}">{{end}}
       <label>What it is
@@ -259,7 +259,7 @@
         {{if .A.SHA256}}<button type="submit" name="kind" value="sha256" class="ghost small">Add SHA-256</button>{{end}}
         {{if .A.MD5}}<button type="submit" name="kind" value="md5" class="ghost small">Add MD5</button>{{end}}
       </div>
-      <p class="muted small">PDQ also catches resized and recompressed copies of a photo; SHA-256 and MD5 only the identical file.</p>
+      <p class="muted small">PDQ also catches resized, recompressed and evenly cropped copies of a photo (it keeps the photo's centre crops too); SHA-256 and MD5 only the identical file.</p>
     </form>
   </details>
   {{end}}

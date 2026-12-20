@@ -183,3 +183,49 @@ func TestPDQDistance(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+// A cropped copy: the photo on the list and the reported copy are far apart,
+// but a centre crop of the listed photo (kept when it was added from a
+// report) is close to the copy, so it matches and says it's cropped.
+func TestCroppedCopyMatches(t *testing.T) {
+	h, b := signedInWithReport(t)
+	path := "/reports/" + reportID
+	crop := flipBits(rosePDQ, 120)
+	h.withPhoto(rosePDQ)
+	h.store.mu.Lock()
+	c := h.store.content[reportID]
+	c.Attachments[0].PDQCrops = crop + " " + flipBits(rosePDQ, 100)
+	h.store.content[reportID] = c
+	h.store.mu.Unlock()
+
+	csrf := b.csrf(path)
+	_, page := b.postForm(path+"/content", url.Values{"csrf": {csrf}})
+	if !strings.Contains(page, `name="value_pdq_crops" value="`+crop) {
+		t.Fatal("the add form doesn't carry the photo's crops")
+	}
+	resp, _ := b.postForm("/fingerprints/add", url.Values{"csrf": {csrf}, "kind": {"pdq"}, "value_pdq": {rosePDQ},
+		"value_pdq_crops": {crop + " " + flipBits(rosePDQ, 100)}, "category": {"test"}, "report": {reportID}})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("add = %d", resp.StatusCode)
+	}
+	if last := h.store.audit[len(h.store.audit)-1]; !strings.Contains(last.Detail, "pdq "+rosePDQ+" (+2 crops)") {
+		t.Fatalf("audit = %+v", last)
+	}
+	if _, page := b.do(http.MethodGet, "/fingerprints", nil, ""); !strings.Contains(page, "PDQ + 2 crops") {
+		t.Fatal("the list doesn't show the crops")
+	}
+
+	// A later report of a cropped copy: its own hash is near the listed crop.
+	h.withPhoto(flipBits(crop, 6))
+	_, page = b.do(http.MethodGet, path, nil, "")
+	if !strings.Contains(page, "Known match") || !strings.Contains(page, "PDQ, 6 of 256 bits apart, a cropped copy") {
+		t.Fatal("the cropped copy isn't matched")
+	}
+
+	// Malformed crops are refused.
+	resp, _ = b.postForm("/fingerprints/add", url.Values{"csrf": {csrf}, "kind": {"pdq"}, "value_pdq": {rosePDQ},
+		"value_pdq_crops": {"abc"}, "category": {"test"}, "report": {reportID}})
+	if resp.StatusCode == http.StatusSeeOther {
+		t.Fatal("malformed crops accepted")
+	}
+}

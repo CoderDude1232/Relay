@@ -242,6 +242,50 @@ func TestDBFingerprints(t *testing.T) {
 	if added, err := db.AddKnownHashes(ctx, []KnownHash{{Kind: "pdq", Value: rosePDQ, Category: "test", AddedBy: "x"}}); err != nil || added != 1 {
 		t.Fatalf("re-add = %d, %v", added, err)
 	}
+	// Centre crops: a reported copy far from the listed photo matches through
+	// one of the photo's crops, and is marked cropped.
+	crop := flipBits(rosePDQ, 120)
+	cropped, err := st.CreateReport("7c2e1b8d-aaaa-4bbb-8ccc-dddd0000eeee", "5b1f0a9e-1111-4222-8333-944455556666", "child_safety", "", "[]",
+		store.ReportAttachment{MessageIndex: -1, ContentType: "image/jpeg", Size: 10, PDQ: flipBits(crop, 6)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.pool.Exec(ctx, "DELETE FROM reports WHERE id = $1", cropped)
+	if m, _ := db.ReportMatches(ctx, cropped); len(m) != 0 {
+		t.Fatalf("matched without crops = %+v", m)
+	}
+	if _, err := db.pool.Exec(ctx, "DELETE FROM known_hashes"); err != nil {
+		t.Fatal(err)
+	}
+	if added, err := db.AddKnownHashes(ctx, []KnownHash{{Kind: "pdq", Value: rosePDQ, Crops: crop + " " + flipBits(rosePDQ, 90), Category: "test", AddedBy: "x"}}); err != nil || added != 1 {
+		t.Fatalf("add with crops = %d, %v", added, err)
+	}
+	if m, err := db.ReportMatches(ctx, cropped); err != nil || len(m) != 1 || m[0].Distance != 6 || !m[0].Cropped {
+		t.Fatalf("cropped match = %+v, %v", m, err)
+	}
+	if m, err := db.ReportMatches(ctx, id); err != nil || len(m) != 1 || m[0].Distance != 10 || m[0].Cropped {
+		t.Fatalf("uncropped match = %+v, %v", m, err)
+	}
+	// The report's side: the photo's crops are compared too.
+	both, err := st.CreateReport("7c2e1b8d-aaaa-4bbb-8ccc-dddd0000eeee", "5b1f0a9e-1111-4222-8333-944455556666", "child_safety", "", "[]",
+		store.ReportAttachment{MessageIndex: -1, ContentType: "image/jpeg", Size: 10, PDQ: flipBits(rosePDQ, 200), PDQCrops: flipBits(rosePDQ, 100) + " " + flipBits(rosePDQ, 3)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.pool.Exec(ctx, "DELETE FROM reports WHERE id = $1", both)
+	if m, err := db.ReportMatches(ctx, both); err != nil || len(m) != 1 || m[0].Distance != 3 || !m[0].Cropped {
+		t.Fatalf("report-side crop match = %+v, %v", m, err)
+	}
+	if list, _, _ := db.KnownHashes(ctx, "", false, 10); len(list) != 1 || list[0].CropCount() != 2 {
+		t.Fatalf("list = %+v", list)
+	}
+	// Crops only on PDQ entries, well formed.
+	if _, err := db.pool.Exec(ctx, `INSERT INTO known_hashes (kind, value, crops, category, added_by, added_at) VALUES ('sha256', $1, $1, 'test', 'x', 0)`, strings.Repeat("cd", 32)); err == nil {
+		t.Fatal("crops stored on a SHA-256 entry")
+	}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO known_hashes (kind, value, crops, category, added_by, added_at) VALUES ('pdq', $1, 'zz', 'test', 'x', 0)`, strings.Repeat("cd", 32)); err == nil {
+		t.Fatal("malformed crops stored")
+	}
 	// The table refuses a malformed hash.
 	if _, err := db.pool.Exec(ctx, `INSERT INTO known_hashes (kind, value, category, added_by, added_at) VALUES ('md5', $1, 'test', 'x', 0)`, rosePDQ); err == nil {
 		t.Fatal("a 64-digit MD5 was stored")

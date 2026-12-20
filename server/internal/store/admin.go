@@ -121,16 +121,35 @@ END $$`,
     removed_at BIGINT NOT NULL DEFAULT 0
 )`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_known_hashes_active ON known_hashes (kind, value) WHERE removed_at = 0`,
-	// Which reported files match an entry on the list, and how closely.
+	// Centre crops: PDQ hashes of a photo's middle 95%, 90%, … 70% (each
+	// side), space-separated. The reporter's phone sends them with each
+	// photo, and an entry added from a reported photo keeps them, so a copy
+	// cropped evenly around the edges still lands close to one of them,
+	// whichever of the two was cropped.
+	`ALTER TABLE report_attachments ADD COLUMN IF NOT EXISTS pdq_crops TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE known_hashes ADD COLUMN IF NOT EXISTS crops TEXT NOT NULL DEFAULT ''`,
+	`DO $$ BEGIN
+    ALTER TABLE known_hashes ADD CONSTRAINT known_hashes_crops_check
+        CHECK (crops ~ '^([0-9a-f]{64}( [0-9a-f]{64}){0,7})?$' AND (crops = '' OR kind = 'pdq'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$`,
+	// Which reported files match an entry on the list, and how closely: for
+	// PDQ the closest of the entry's hashes (the photo and its crops) to the
+	// file's; cropped when only a crop brought them within range.
 	`CREATE OR REPLACE VIEW admin_report_matches AS
     SELECT x.report_id, x.idx, k.id AS known_id, k.kind, k.category, k.source, k.note,
-           CASE WHEN k.kind = 'pdq' THEN bit_count(('x' || k.value)::bit(256) # ('x' || x.pdq)::bit(256))::int ELSE 0 END AS distance
+           coalesce(p.best, 0) AS distance,
+           coalesce(p.full > ` + pdqMatchDistance + `, false) AS cropped
       FROM report_attachments x
-      JOIN known_hashes k ON k.removed_at = 0 AND (
-           (k.kind = 'sha256' AND x.sha256 = k.value)
+      JOIN known_hashes k ON k.removed_at = 0
+      LEFT JOIN LATERAL (
+           SELECT min(bit_count(('x' || a)::bit(256) # ('x' || b)::bit(256)))::int AS best,
+                  bit_count(('x' || k.value)::bit(256) # ('x' || x.pdq)::bit(256))::int AS full
+             FROM unnest(array_prepend(k.value, string_to_array(nullif(k.crops, ''), ' '))) a,
+                  unnest(array_prepend(x.pdq, string_to_array(nullif(x.pdq_crops, ''), ' '))) b
+            WHERE k.kind = 'pdq' AND char_length(x.pdq) = 64) p ON true
+     WHERE (k.kind = 'sha256' AND x.sha256 = k.value)
         OR (k.kind = 'md5' AND x.md5 = k.value)
-        OR (k.kind = 'pdq' AND char_length(x.pdq) = 64
-            AND bit_count(('x' || k.value)::bit(256) # ('x' || x.pdq)::bit(256)) <= ` + pdqMatchDistance + `))`,
+        OR (k.kind = 'pdq' AND p.best <= ` + pdqMatchDistance + `)`,
 	// The report queue: no report text or messages, only sizes. Usernames are the
 	// accounts' current ones ('' once an account is deleted); the reported
 	// account's suspension and ban times are 0 when it isn't suspended or
@@ -168,7 +187,7 @@ END $$`,
     SELECT id, details, messages FROM reports`,
 	// Forwarded attachments: what each is, and whether a copy was kept.
 	`CREATE OR REPLACE VIEW admin_report_attachments AS
-    SELECT report_id, idx, message_index, content_type, size, sha256, filename, data IS NOT NULL AS has_file, md5, pdq
+    SELECT report_id, idx, message_index, content_type, size, sha256, filename, data IS NOT NULL AS has_file, md5, pdq, pdq_crops
       FROM report_attachments`,
 	// The copies themselves, read one at a time after Show content.
 	`CREATE OR REPLACE VIEW admin_report_attachment_data AS

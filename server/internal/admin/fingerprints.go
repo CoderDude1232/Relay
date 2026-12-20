@@ -54,6 +54,7 @@ type KnownHash struct {
 	ID        int64
 	Kind      string // sha256, md5 or pdq
 	Value     string // lowercase hex
+	Crops     string // PDQ only: its centre crops' hashes, space-separated
 	Category  string
 	Source    string
 	Note      string
@@ -65,6 +66,26 @@ type KnownHash struct {
 // CategoryLabel is the category as the panel shows it.
 func (k KnownHash) CategoryLabel() string { return hashCategories[k.Category] }
 
+// CropCount is how many centre-crop hashes the entry carries.
+func (k KnownHash) CropCount() int { return len(strings.Fields(k.Crops)) }
+
+// maxCrops matches the relay's limit on a reported photo's crop hashes.
+const maxCrops = 8
+
+// normalizeCrops checks a space-separated list of crop hashes.
+func normalizeCrops(raw string) (string, bool) {
+	fields := strings.Fields(strings.ToLower(raw))
+	if len(fields) > maxCrops {
+		return "", false
+	}
+	for _, f := range fields {
+		if len(f) != 64 || !hexValue.MatchString(f) {
+			return "", false
+		}
+	}
+	return strings.Join(fields, " "), true
+}
+
 // HashMatch is a reported file that matches an entry.
 type HashMatch struct {
 	ReportID string
@@ -74,7 +95,8 @@ type HashMatch struct {
 	Category string
 	Source   string
 	Note     string
-	Distance int // PDQ bits apart; 0 for exact matches
+	Distance int  // PDQ bits apart; 0 for exact matches
+	Cropped  bool // PDQ: only a centre crop of one of them came this close
 }
 
 // CategoryLabel is the category as the panel shows it.
@@ -175,14 +197,14 @@ func (d *DB) KnownHashes(ctx context.Context, query string, removed bool, limit 
 	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM known_hashes WHERE removed_at = 0`).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := d.pool.Query(ctx, `SELECT id, kind, value, category, source, note, added_by, added_at, removed_at
+	rows, err := d.pool.Query(ctx, `SELECT id, kind, value, crops, category, source, note, added_by, added_at, removed_at
 		FROM known_hashes WHERE `+where+` ORDER BY added_at DESC, id DESC LIMIT $1`, args...)
 	if err != nil {
 		return nil, 0, err
 	}
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (KnownHash, error) {
 		var k KnownHash
-		err := r.Scan(&k.ID, &k.Kind, &k.Value, &k.Category, &k.Source, &k.Note, &k.AddedBy, &k.AddedAt, &k.RemovedAt)
+		err := r.Scan(&k.ID, &k.Kind, &k.Value, &k.Crops, &k.Category, &k.Source, &k.Note, &k.AddedBy, &k.AddedAt, &k.RemovedAt)
 		return k, err
 	})
 	return list, total, err
@@ -197,9 +219,9 @@ func (d *DB) AddKnownHashes(ctx context.Context, entries []KnownHash) (int, erro
 	added := 0
 	now := time.Now().UnixMilli()
 	for _, k := range entries {
-		tag, err := tx.Exec(ctx, `INSERT INTO known_hashes (kind, value, category, source, note, added_by, added_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (kind, value) WHERE removed_at = 0 DO NOTHING`,
-			k.Kind, k.Value, k.Category, k.Source, k.Note, k.AddedBy, now)
+		tag, err := tx.Exec(ctx, `INSERT INTO known_hashes (kind, value, crops, category, source, note, added_by, added_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (kind, value) WHERE removed_at = 0 DO NOTHING`,
+			k.Kind, k.Value, k.Crops, k.Category, k.Source, k.Note, k.AddedBy, now)
 		if err != nil {
 			return 0, err
 		}
@@ -210,8 +232,8 @@ func (d *DB) AddKnownHashes(ctx context.Context, entries []KnownHash) (int, erro
 
 func (d *DB) KnownHash(ctx context.Context, id int64) (*KnownHash, error) {
 	var k KnownHash
-	err := d.pool.QueryRow(ctx, `SELECT id, kind, value, category, source, note, added_by, added_at, removed_at
-		FROM known_hashes WHERE id = $1`, id).Scan(&k.ID, &k.Kind, &k.Value, &k.Category, &k.Source, &k.Note, &k.AddedBy, &k.AddedAt, &k.RemovedAt)
+	err := d.pool.QueryRow(ctx, `SELECT id, kind, value, crops, category, source, note, added_by, added_at, removed_at
+		FROM known_hashes WHERE id = $1`, id).Scan(&k.ID, &k.Kind, &k.Value, &k.Crops, &k.Category, &k.Source, &k.Note, &k.AddedBy, &k.AddedAt, &k.RemovedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}
@@ -227,14 +249,14 @@ func (d *DB) RemoveKnownHash(ctx context.Context, id int64) error {
 }
 
 func (d *DB) ReportMatches(ctx context.Context, reportID string) ([]HashMatch, error) {
-	rows, err := d.pool.Query(ctx, `SELECT report_id, idx, known_id, kind, category, source, note, distance
+	rows, err := d.pool.Query(ctx, `SELECT report_id, idx, known_id, kind, category, source, note, distance, cropped
 		FROM admin_report_matches WHERE report_id = $1 ORDER BY idx, distance, known_id`, reportID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (HashMatch, error) {
 		var m HashMatch
-		err := r.Scan(&m.ReportID, &m.Index, &m.KnownID, &m.Kind, &m.Category, &m.Source, &m.Note, &m.Distance)
+		err := r.Scan(&m.ReportID, &m.Index, &m.KnownID, &m.Kind, &m.Category, &m.Source, &m.Note, &m.Distance, &m.Cropped)
 		return m, err
 	})
 }
@@ -325,6 +347,14 @@ func (s *Server) handleFingerprintAdd(w http.ResponseWriter, r *http.Request) {
 		raw = from // a report file's button: the hash of the kind pressed
 	}
 	value, okValue := normalizeHash(kind, raw)
+	crops := ""
+	if kind == "pdq" && r.PostForm.Get("value_pdq") != "" {
+		// A reported photo's entry keeps its centre crops.
+		var okCrops bool
+		if crops, okCrops = normalizeCrops(r.PostForm.Get("value_pdq_crops")); !okCrops {
+			okValue = false
+		}
+	}
 	category, source, note, okFields := hashFields(r)
 	report := r.PostForm.Get("report")
 	if report != "" && !reportIDPattern.MatchString(report) {
@@ -338,6 +368,9 @@ func (s *Server) handleFingerprintAdd(w http.ResponseWriter, r *http.Request) {
 		source = "report " + report
 	}
 	detail := fmt.Sprintf("%s %s · %s", kind, value, hashCategories[category])
+	if n := len(strings.Fields(crops)); n > 0 {
+		detail = fmt.Sprintf("%s %s (+%d crops) · %s", kind, value, n, hashCategories[category])
+	}
 	if source != "" {
 		detail += " · " + source
 	}
@@ -348,7 +381,7 @@ func (s *Server) handleFingerprintAdd(w http.ResponseWriter, r *http.Request) {
 		s.renderFingerprints(w, r, sess, "The audit log couldn't be written, so nothing was added.", "")
 		return
 	}
-	added, err := s.store.AddKnownHashes(ctx, []KnownHash{{Kind: kind, Value: value, Category: category, Source: source, Note: note, AddedBy: sess.email}})
+	added, err := s.store.AddKnownHashes(ctx, []KnownHash{{Kind: kind, Value: value, Crops: crops, Category: category, Source: source, Note: note, AddedBy: sess.email}})
 	if err != nil {
 		_ = s.audit(context.WithoutCancel(ctx), sess.email, ActionFingerprintFailed, report, "add: "+err.Error())
 		s.renderFingerprints(w, r, sess, "Couldn't save it. The audit log records the attempt.", "")

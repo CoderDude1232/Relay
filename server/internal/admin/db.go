@@ -160,6 +160,7 @@ type ReportAttachment struct {
 	SHA256       string
 	MD5          string
 	PDQ          string
+	PDQCrops     string // its centre crops' PDQ hashes, space-separated
 	Filename     string
 	HasFile      bool
 }
@@ -466,7 +467,7 @@ func (d *DB) ReportContent(ctx context.Context, id string) (*ReportContent, erro
 	if err := json.Unmarshal([]byte(messages), &c.Messages); err != nil {
 		return nil, err
 	}
-	rows, err := d.pool.Query(ctx, `SELECT idx, message_index, content_type, size, sha256, md5, pdq, filename, has_file
+	rows, err := d.pool.Query(ctx, `SELECT idx, message_index, content_type, size, sha256, md5, pdq, pdq_crops, filename, has_file
 		FROM admin_report_attachments WHERE report_id = $1 ORDER BY idx`, id)
 	if err != nil {
 		return nil, err
@@ -474,7 +475,7 @@ func (d *DB) ReportContent(ctx context.Context, id string) (*ReportContent, erro
 	defer rows.Close()
 	for rows.Next() {
 		var a ReportAttachment
-		if err := rows.Scan(&a.Index, &a.MessageIndex, &a.ContentType, &a.Size, &a.SHA256, &a.MD5, &a.PDQ, &a.Filename, &a.HasFile); err != nil {
+		if err := rows.Scan(&a.Index, &a.MessageIndex, &a.ContentType, &a.Size, &a.SHA256, &a.MD5, &a.PDQ, &a.PDQCrops, &a.Filename, &a.HasFile); err != nil {
 			return nil, err
 		}
 		c.Attachments = append(c.Attachments, a)

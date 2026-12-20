@@ -6,7 +6,7 @@
   <div class="page-head">
     <div>
       <h1>Fingerprints</h1>
-      <p class="muted small">Hashes of known child abuse and terrorist material. Each file in a report is checked against this list: SHA-256 and MD5 match the identical file, PDQ (a fingerprint of how a photo looks) also matches resized and recompressed copies, within {{31}} of 256 bits. A match flags the report as <span class="pill bad">Known match</span> and puts it first in the queue. Adding an entry flags older reports too. Relay holds only the hashes, never the files. Every change is written to the audit log first.</p>
+      <p class="muted small">Hashes of known child abuse and terrorist material. Each file in a report is checked against this list: SHA-256 and MD5 match the identical file, PDQ (a fingerprint of how a photo looks) also matches resized and recompressed copies, within {{31}} of 256 bits. An entry added from a reported photo also keeps its centre crops, and reported photos carry theirs, so a copy cropped evenly around the edges matches too (shown as cropped). A match flags the report as <span class="pill bad">Known match</span> and puts it first in the queue. Adding an entry flags older reports too. Relay holds only the hashes, never the files. Every change is written to the audit log first.</p>
     </div>
   </div>
 
@@ -33,7 +33,7 @@
           <div class="appeal-meta">
             <span class="pill{{if eq .Category "test"}}{{else}} bad{{end}}">{{.CategoryLabel}}</span>
             <strong>#{{.ID}}</strong>
-            <span>{{if eq .Kind "pdq"}}PDQ{{else if eq .Kind "md5"}}MD5{{else}}SHA-256{{end}}</span>
+            <span>{{if eq .Kind "pdq"}}PDQ{{if .CropCount}} + {{.CropCount}} crops{{end}}{{else if eq .Kind "md5"}}MD5{{else}}SHA-256{{end}}</span>
             <span>Added {{time .AddedAt}} by {{.AddedBy}}</span>
             {{if .RemovedAt}}<span>Removed {{time .RemovedAt}}</span>{{end}}
           </div>

@@ -61,13 +61,15 @@ extension MessagingService {
                     }
                     filesBytes += copy?.count ?? 0
                 }
+                let pdq = await Self.reportPDQ(plaintext, attachment: attachment)
                 attachments.append(RelayAPIClient.ReportAttachment(
                     message: index,
                     contentType: Self.validContentType(contentType),
                     size: attachment.size,
                     sha256: plaintext.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() },
                     md5: plaintext.map { Insecure.MD5.hash(data: $0).map { String(format: "%02x", $0) }.joined() },
-                    pdq: await Self.reportPDQ(plaintext, attachment: attachment),
+                    pdq: pdq?.hex,
+                    pdqCrops: pdq.flatMap { $0.crops.isEmpty ? nil : $0.crops },
                     filename: filename.map { String($0.prefix(255)) },
                     data: copy))
             }
@@ -75,13 +77,13 @@ extension MessagingService {
         return (texts, attachments)
     }
 
-    /// A photo's PDQ hash, off the main actor; nil for other files and for
-    /// near-blank images whose hash would match too much.
-    private static func reportPDQ(_ plaintext: Data?, attachment: StoredAttachment) async -> String? {
+    /// A photo's PDQ hash and its centre crops' hashes, off the main actor;
+    /// nil for other files and for near-blank images whose hash would match
+    /// too much.
+    private static func reportPDQ(_ plaintext: Data?, attachment: StoredAttachment) async -> (hex: String, crops: [String])? {
         guard let plaintext, attachment.isImage else { return nil }
         return await Task.detached(priority: .userInitiated) {
-            guard let (hex, quality) = PDQHash.hash(imageData: plaintext), quality >= PDQHash.minimumQuality else { return nil }
-            return hex
+            PDQHash.hashWithCrops(imageData: plaintext)
         }.value
     }
 

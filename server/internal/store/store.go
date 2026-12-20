@@ -1987,6 +1987,7 @@ type ReportAttachment struct {
 	SHA256       string
 	MD5          string // lowercase hex, "" if not sent
 	PDQ          string // PDQ perceptual hash of a photo (64 hex), "" if none
+	PDQCrops     string // PDQ hashes of its centre crops, space-separated
 	Filename     string
 	Data         []byte
 }
@@ -2011,9 +2012,9 @@ func (s *Store) CreateReport(reporter, reported, reason, details, messagesJSON s
 	}
 	for i, a := range attachments {
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO report_attachments (report_id, idx, message_index, content_type, size, sha256, filename, data, md5, pdq)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-			id, i, a.MessageIndex, a.ContentType, a.Size, a.SHA256, a.Filename, a.Data, a.MD5, a.PDQ); err != nil {
+			`INSERT INTO report_attachments (report_id, idx, message_index, content_type, size, sha256, filename, data, md5, pdq, pdq_crops)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+			id, i, a.MessageIndex, a.ContentType, a.Size, a.SHA256, a.Filename, a.Data, a.MD5, a.PDQ, a.PDQCrops); err != nil {
 			return "", err
 		}
 	}
@@ -2023,7 +2024,7 @@ func (s *Store) CreateReport(reporter, reported, reason, details, messagesJSON s
 // ReportAttachments returns a report's attachments in order. For tests.
 func (s *Store) ReportAttachments(reportID string) ([]ReportAttachment, error) {
 	rows, err := s.db.Query(context.Background(),
-		`SELECT message_index, content_type, size, sha256, filename, data, md5, pdq
+		`SELECT message_index, content_type, size, sha256, filename, data, md5, pdq, pdq_crops
 		 FROM report_attachments WHERE report_id = $1 ORDER BY idx`, reportID)
 	if err != nil {
 		return nil, err
@@ -2032,7 +2033,7 @@ func (s *Store) ReportAttachments(reportID string) ([]ReportAttachment, error) {
 	var out []ReportAttachment
 	for rows.Next() {
 		var a ReportAttachment
-		if err := rows.Scan(&a.MessageIndex, &a.ContentType, &a.Size, &a.SHA256, &a.Filename, &a.Data, &a.MD5, &a.PDQ); err != nil {
+		if err := rows.Scan(&a.MessageIndex, &a.ContentType, &a.Size, &a.SHA256, &a.Filename, &a.Data, &a.MD5, &a.PDQ, &a.PDQCrops); err != nil {
 			return nil, err
 		}
 		out = append(out, a)

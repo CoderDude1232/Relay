@@ -991,17 +991,21 @@ public struct RelayAPIClient: Sendable {
         /// PDQ perceptual hash of a photo (64 hex digits), which also
         /// matches resized or recompressed copies; nil for other files.
         public let pdq: String?
+        /// PDQ hashes of the photo's centre crops (at most 8), so a copy
+        /// cropped around the edges still matches; nil for other files.
+        public let pdqCrops: [String]?
         public let filename: String?
         public let data: Data?
 
         public init(message: Int?, contentType: String, size: Int64, sha256: String?, md5: String? = nil,
-                    pdq: String? = nil, filename: String?, data: Data?) {
+                    pdq: String? = nil, pdqCrops: [String]? = nil, filename: String?, data: Data?) {
             self.message = message
             self.contentType = contentType
             self.size = size
             self.sha256 = sha256
             self.md5 = md5
             self.pdq = pdq
+            self.pdqCrops = pdqCrops
             self.filename = filename
             self.data = data
         }

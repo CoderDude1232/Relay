@@ -507,12 +507,21 @@ func (m *memStore) matchesLocked(reportID string) []HashMatch {
 			case "md5":
 				ok = a.MD5 == k.Value
 			case "pdq":
-				d = pdqDistance(a.PDQ, k.Value)
+				d = -1
+				for _, x := range append([]string{k.Value}, strings.Fields(k.Crops)...) {
+					for _, y := range append([]string{a.PDQ}, strings.Fields(a.PDQCrops)...) {
+						if e := pdqDistance(x, y); e >= 0 && (d < 0 || e < d) {
+							d = e
+						}
+					}
+				}
 				ok = d >= 0 && d <= pdqMatchBits
 			}
 			if ok {
+				full := pdqDistance(a.PDQ, k.Value)
 				out = append(out, HashMatch{ReportID: reportID, Index: a.Index, KnownID: k.ID, Kind: k.Kind,
-					Category: k.Category, Source: k.Source, Note: k.Note, Distance: d})
+					Category: k.Category, Source: k.Source, Note: k.Note, Distance: d,
+					Cropped: k.Kind == "pdq" && full > pdqMatchBits})
 			}
 		}
 	}

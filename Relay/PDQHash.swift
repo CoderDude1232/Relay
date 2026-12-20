@@ -35,6 +35,33 @@ nonisolated enum PDQHash {
         return hash(image: image)
     }
 
+    /// How much of each side the centre crops keep. Measured on photos
+    /// cropped evenly around the edges: with crops on both the listed photo
+    /// and the reported one, copies trimmed by up to about 15% a side land
+    /// within the match distance (an 8% trim alone is ~95 bits away).
+    static let cropScales: [Double] = [0.95, 0.9, 0.85, 0.8, 0.75, 0.7]
+
+    /// The photo's hash and its centre crops' hashes (those of usable
+    /// quality), or nil if it isn't an image or is near-blank.
+    static func hashWithCrops(imageData: Data) -> (hex: String, crops: [String])? {
+        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 512,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              let full = hash(image: image), full.quality >= minimumQuality else { return nil }
+        var crops: [String] = []
+        for scale in cropScales {
+            let w = Double(image.width) * scale, h = Double(image.height) * scale
+            let rect = CGRect(x: (Double(image.width) - w) / 2, y: (Double(image.height) - h) / 2, width: w, height: h).integral
+            guard let cropped = image.cropping(to: rect), let c = hash(image: cropped), c.quality >= minimumQuality else { continue }
+            crops.append(c.hex)
+        }
+        return (full.hex, crops)
+    }
+
     static func hash(image: CGImage) -> (hex: String, quality: Int)? {
         let width = image.width, height = image.height
         guard width > 0, height > 0 else { return nil }
