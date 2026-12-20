@@ -65,6 +65,7 @@ nonisolated enum RestrictionRule {
         case .impersonation: "Pretending to be someone else"
         case .childSafety: "Child safety"
         case .violence: "Threats of violence"
+        case .terrorism: "Terrorism or violent extremism"
         case .other, nil: "Breaking Relay's rules"
         }
     }
@@ -77,6 +78,7 @@ nonisolated enum RestrictionRule {
         case .impersonation: "Posing as another person or organisation."
         case .childSafety: "Content or behaviour that puts children at risk."
         case .violence: "Threatening to hurt people."
+        case .terrorism: "Promoting, supporting or planning terrorism or violent extremism."
         case .other, nil: "The account was reported and Relay found it broke the rules."
         }
     }

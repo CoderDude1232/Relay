@@ -2838,6 +2838,15 @@ var validReportReasons = map[string]bool{
 	// Offered by the app's on-device safety cards.
 	"child_safety": true,
 	"violence":     true,
+	"terrorism":    true,
+}
+
+// describedOnlyReasons are the reports whose attachments are described and
+// fingerprinted but never copied, so the relay never holds suspected abuse
+// or terrorist material.
+var describedOnlyReasons = map[string]bool{
+	"child_safety": true,
+	"terrorism":    true,
 }
 
 // handleCreateReport stores an abuse report filed by the authenticated account
@@ -2868,7 +2877,7 @@ func (s *Server) handleCreateReport(w http.ResponseWriter, r *http.Request, dev 
 		return
 	}
 	if !validReportReasons[req.Reason] {
-		httpError(w, http.StatusBadRequest, "reason must be one of spam, harassment, inappropriate, impersonation, other, child_safety, violence")
+		httpError(w, http.StatusBadRequest, "reason must be one of spam, harassment, inappropriate, impersonation, other, child_safety, violence, terrorism")
 		return
 	}
 	if utf8.RuneCountInString(req.Details) > maxReportDetailsChars {
@@ -2905,9 +2914,9 @@ func (s *Server) handleCreateReport(w http.ResponseWriter, r *http.Request, dev 
 			utf8.RuneCountInString(a.Filename) > 255 || !utf8.ValidString(a.Filename):
 			httpError(w, http.StatusBadRequest, "malformed attachment")
 			return
-		case len(a.Data) > 0 && req.Reason == "child_safety":
-			// Relay never holds a copy of suspected abuse material.
-			httpError(w, http.StatusBadRequest, "child safety reports can't carry files")
+		case len(a.Data) > 0 && describedOnlyReasons[req.Reason]:
+			// Relay never holds a copy of suspected abuse or terrorist material.
+			httpError(w, http.StatusBadRequest, "child safety and terrorism reports can't carry files")
 			return
 		case len(a.Data) > maxReportFileBytes:
 			httpError(w, http.StatusBadRequest, "attachment too large (max 2 MiB)")

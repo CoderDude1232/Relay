@@ -280,6 +280,17 @@ func TestReportAttachments(t *testing.T) {
 		"reportedAccount": gus.accountID, "reason": "child_safety", "messages": []string{"(photo)"},
 		"attachments": []map[string]any{{"message": 0, "contentType": "image/jpeg", "size": 3000, "sha256": sum}},
 	}, http.StatusNoContent, nil)
+	// Nor may a terrorism report, which goes against another account so the
+	// counts below stay as they are.
+	hal := env.registerAs(uniqueUsername("att-hal"), "password-hal")
+	env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
+		"reportedAccount": hal.accountID, "reason": "terrorism", "messages": []string{"(video)"},
+		"attachments": []map[string]any{{"message": 0, "contentType": "video/mp4", "size": 3, "sha256": sum, "data": []byte{1, 2, 3}}},
+	}, http.StatusBadRequest, nil)
+	env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
+		"reportedAccount": hal.accountID, "reason": "terrorism", "messages": []string{"(video)"},
+		"attachments": []map[string]any{{"message": 0, "contentType": "video/mp4", "size": 3000, "sha256": sum}},
+	}, http.StatusNoContent, nil)
 	// Malformed ones are refused.
 	for _, bad := range []map[string]any{
 		{"message": 5, "contentType": "image/jpeg", "size": 1},

@@ -28,6 +28,7 @@ var reasonLabels = map[string]string{
 	"spam": "Spam", "harassment": "Harassment", "inappropriate": "Inappropriate content",
 	"impersonation": "Impersonation", "other": "Other",
 	"child_safety": "Child safety", "violence": "Threat of violence",
+	"terrorism": "Terrorism or violent extremism",
 }
 
 func reasonLabel(r string) string {

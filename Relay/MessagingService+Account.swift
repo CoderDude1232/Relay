@@ -126,7 +126,7 @@ extension MessagingService {
         if includeRecentMessages {
             // Child-safety reports describe attachments but never copy them.
             (messages, attachments) = await recentIncomingReportContent(
-                from: accountId, includeFiles: reason != .childSafety)
+                from: accountId, includeFiles: !reason.describesFilesOnly)
         }
         try await apiClient.reportAccount(accountId, reason: reason, details: details, messages: messages,
                                           attachments: attachments, anonymous: anonymous)

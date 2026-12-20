@@ -482,10 +482,12 @@ struct ReportContactSheet: View {
 
                 Section {
                     Toggle("Include last \(MessagingService.reportMessageLimit) messages",
-                           isOn: reason == .childSafety ? .constant(true) : $includeMessages)
-                        .disabled(reason == .childSafety)
+                           isOn: reason.describesFilesOnly ? .constant(true) : $includeMessages)
+                        .disabled(reason.describesFilesOnly)
                 } footer: {
-                    if reason == .childSafety {
+                    if reason == .terrorism {
+                        Text("Terrorism reports always include the last \(MessagingService.reportMessageLimit) messages \(displayName) sent you, so the Relay team can act on them. Photos and files are described and fingerprinted so they can be matched, but never copied to Relay. Call records aren't included. If someone is in immediate danger, call your local emergency number.")
+                    } else if reason == .childSafety {
                         Text("Child safety reports always include the last \(MessagingService.reportMessageLimit) messages \(displayName) sent you, so the Relay team can act on them. Photos and files are described and fingerprinted so they can be matched, but never copied to Relay. Call records aren't included.")
                     } else {
                         Text("Relay is end-to-end encrypted, so we can't see your chats. If you turn this on, the last \(MessagingService.reportMessageLimit) messages \(displayName) sent you, with their photos and files, are shared with the Relay team for review. Call records aren't included, and nothing else is shared.")
@@ -544,7 +546,7 @@ struct ReportContactSheet: View {
                     accountId: account,
                     reason: reason,
                     details: details,
-                    includeRecentMessages: includeMessages || reason == .childSafety,
+                    includeRecentMessages: includeMessages || reason.describesFilesOnly,
                     anonymous: anonymous
                 )
                 if shouldBlock { service.blockAccount(account) }

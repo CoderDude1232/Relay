@@ -2062,6 +2062,7 @@ public enum ReportReason: String, CaseIterable, Sendable, Identifiable {
     case impersonation
     case childSafety = "child_safety"
     case violence
+    case terrorism
     case other
 
     public var id: String { rawValue }
@@ -2074,9 +2075,14 @@ public enum ReportReason: String, CaseIterable, Sendable, Identifiable {
         case .impersonation: "Impersonation"
         case .childSafety: "Child safety"
         case .violence: "Threats of violence"
+        case .terrorism: "Terrorism or violent extremism"
         case .other: "Other"
         }
     }
+
+    /// Always sends the last messages, and describes and fingerprints their
+    /// photos and files instead of copying them (the relay refuses copies).
+    public var describesFilesOnly: Bool { self == .childSafety || self == .terrorism }
 }
 
 /// Time-limited TURN credentials in coturn REST format.
