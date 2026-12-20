@@ -104,6 +104,14 @@ type reportData struct {
 	Content *ReportContent
 	Devices []ReportDevice
 	Error   string
+
+	// The authorities section (referrals.go).
+	Agencies       []Agency
+	DangerAgencies []Agency
+	Urgent         bool
+	Summary        string
+	Referrals      []AuditEntry
+	ReferralsErr   bool
 }
 
 // loadReport reads the report named in the path, answering 404 itself.
@@ -138,6 +146,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	}
 	d := reportData{PageHeader: s.header(r.Context(), sess, "reports"), Report: rep}
 	d.Devices = s.reportDevices(ctx, rep)
+	s.fillAuthorities(ctx, &d)
 	s.render(w, "report.html", d)
 }
 
@@ -167,6 +176,7 @@ func (s *Server) handleReportContent(w http.ResponseWriter, r *http.Request) {
 	d := reportData{PageHeader: s.header(r.Context(), sess, "reports"), Report: rep, Devices: s.reportDevices(ctx, rep)}
 	if s.audit(ctx, sess.email, ActionReportViewed, rep.ID, "against "+accountLabel(rep.ReportedUsername, rep.ReportedAccount)) != nil {
 		d.Error = "The audit log couldn't be written, so the report's content isn't shown."
+		s.fillAuthorities(ctx, &d)
 		s.render(w, "report.html", d)
 		return
 	}
@@ -177,6 +187,7 @@ func (s *Server) handleReportContent(w http.ResponseWriter, r *http.Request) {
 		d.Content = content
 		s.sessions.markViewed(sess, rep.ID)
 	}
+	s.fillAuthorities(ctx, &d)
 	s.render(w, "report.html", d)
 }
 

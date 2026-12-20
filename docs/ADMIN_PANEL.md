@@ -238,6 +238,32 @@ screens, the DeviceCheck header, and the daily token refresh.
 
 Not planned: anything in "What it must never be able to do".
 
+### Referrals to authorities — built
+
+Australia's online safety standard (RES, s 16) asks Relay to tell police
+about a serious and immediate threat to someone's life, to notify an
+organisation that verifies child abuse material when a report shows new
+material, and to notify one for pro-terror material. Each report has an
+Authorities section:
+
+- **Danger to life**: who to call (000, Police Assistance 131 444, police
+  abroad, NCMEC for a child outside Australia) and what to tell them.
+- **Refer to authorities**: where to send the report, by reason (NCMEC
+  CyberTipline, which reaches police worldwide, and ACCCE for child safety;
+  Tech Against Terrorism and the National Security Hotline for terrorism;
+  eSafety and police for anything).
+- **What to give them**: the report's id, reason, time and reported account,
+  and, once the content has been opened (logged), the forwarded messages and
+  each file's type, size and SHA-256. Relay never has the files of child
+  safety or terrorism reports, so it never sends material, only fingerprints.
+
+The admin reports by phone or on the agency's own form, then records it. The
+record is an audit entry (`report_referred` / `danger_to_life_reported`), so
+it's hash-chained and outlasts the report's 180 days (s 39 asks for two
+years). Recording needs only the signed-in session, not a passkey tap: it
+changes nothing about any user. Later: sending to NCMEC's reporting API once
+Relay is registered, and matching fingerprints against NCMEC's hash list.
+
 ## Database
 
 `server/deploy/relayadmin.sql` creates the `relayadmin` role (peer auth, no

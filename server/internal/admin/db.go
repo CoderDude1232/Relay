@@ -40,6 +40,9 @@ type Store interface {
 	SetReportStatus(ctx context.Context, id, status string) error
 	// ReportDevices lists a reported account's devices.
 	ReportDevices(ctx context.Context, accountID string) ([]ReportDevice, error)
+	// ReportReferrals lists the audit entries recording a report's referrals
+	// and danger-to-life calls, oldest first.
+	ReportReferrals(ctx context.Context, reportID string) ([]AuditEntry, error)
 
 	// Appeals lists banned iPhones' review requests newest first; status ""
 	// means all of them.
@@ -262,6 +265,12 @@ func (d *DB) queryAudit(ctx context.Context, sql string, args ...any) ([]AuditEn
 func (d *DB) AllAudit(ctx context.Context) ([]AuditEntry, error) {
 	return d.queryAudit(ctx, `SELECT id, at, actor, action, target, detail, prev_hash, hash
 		FROM admin_audit ORDER BY id`)
+}
+
+func (d *DB) ReportReferrals(ctx context.Context, reportID string) ([]AuditEntry, error) {
+	return d.queryAudit(ctx, `SELECT id, at, actor, action, target, detail, prev_hash, hash
+		FROM admin_audit WHERE target = $1 AND action IN ($2, $3) ORDER BY id`,
+		reportID, ActionReportReferred, ActionDangerReported)
 }
 
 func scanPasskey(row pgx.Row) (*Passkey, error) {

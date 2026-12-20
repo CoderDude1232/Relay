@@ -1325,6 +1325,20 @@ account.
   (CSRF) shows the note and forwarded messages; `POST /reports/{id}/status`
   (CSRF) sets the status. `reports.status` (`open` by default, CHECK-limited
   to the three values) is the only column the panel can write.
+- **Authorities** (on each report; open by default for `child_safety`,
+  `terrorism` and `violence`): where to call or report for a danger to life
+  (000, Police Assistance 131 444, police abroad, NCMEC) and where to refer
+  the report (by reason: NCMEC CyberTipline and ACCCE for child safety; Tech
+  Against Terrorism and the National Security Hotline for terrorism; eSafety
+  and police for all), plus a summary to give them (message text and file
+  fingerprints only once the content was opened). The admin reports outside
+  the panel, then records it: `POST /reports/{id}/referral` (CSRF)
+  `{kind: refer|danger, agency, reference? (≤100), note? (≤500, needed for
+  other)}` writes `report_referred` or `danger_to_life_reported` (target =
+  report id, detail = agency, reference, note and the reported account) and
+  nothing else. These audit entries are the lasting record of a referral
+  (the online safety standard's s 16 and s 39): the audit log isn't swept,
+  so they outlast the report.
 - **Account actions** (stage 3) act only on a report's reported account:
   suspend, unsuspend, delete, and delete-and-ban (see *Bans*; its outcome
   is logged as `account_ban_result`). `POST /reports/{id}/action/begin`

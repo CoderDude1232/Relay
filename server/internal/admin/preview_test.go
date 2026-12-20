@@ -44,7 +44,14 @@ func TestWritePreview(t *testing.T) {
 		{ID: appealID, Status: AppealOpen, CreatedAt: 1797590000000, Message: "I bought this iPhone second-hand last week and Relay says it can't be used.", BanMonth: "2026-06"},
 		{ID: "9a7b5c3d-1e2f-4a5b-8c6d-7e8f90a1b2c4", Status: AppealRedeemed, CreatedAt: 1797500000000, DecidedAt: 1797510000000, BanMonth: "2026-12"},
 	}
+	// A child-safety report, with a described file and one referral recorded.
+	h.store.reports[0].Reason = "child_safety"
+	h.store.content[reportID] = ReportContent{Details: "keeps saying", Messages: []string{"<b>secret message</b>", "(photo)"},
+		Attachments: []ReportAttachment{{Index: 0, MessageIndex: 1, ContentType: "image/jpeg", Size: 284113,
+			SHA256: strings.Repeat("3f", 32)}}}
 	h.store.mu.Unlock()
+	b.postForm("/reports/"+reportID+"/referral", url.Values{"csrf": {b.csrf("/reports/" + reportID)},
+		"kind": {"refer"}, "agency": {"ncmec"}, "reference": {"CT-0001"}})
 	_, report = b.do(http.MethodGet, "/reports/"+reportID, nil, "")
 	_, appeals := b.do(http.MethodGet, "/appeals?status=all", nil, "")
 	_, content := b.postForm("/reports/"+reportID+"/content", url.Values{"csrf": {b.csrf("/reports/" + reportID)}})

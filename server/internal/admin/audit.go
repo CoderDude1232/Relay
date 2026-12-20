@@ -30,6 +30,10 @@ const (
 	ActionPanelStarted = "panel_started"
 	ActionReportViewed = "report_viewed"
 	ActionReportStatus = "report_status"
+	// A report referred to an agency, or a danger to life reported to
+	// police (referrals.go). These entries are the lasting record.
+	ActionReportReferred = "report_referred"
+	ActionDangerReported = "danger_to_life_reported"
 	// Account actions (stage 3): written after the passkey tap and before
 	// relayd is asked; a failure afterwards adds an account_action_failed.
 	ActionAccountSuspended   = "account_suspended"

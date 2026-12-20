@@ -66,6 +66,18 @@ func (m *memStore) actions() []string {
 	return out
 }
 
+func (m *memStore) ReportReferrals(_ context.Context, reportID string) ([]AuditEntry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []AuditEntry
+	for _, e := range m.audit {
+		if e.Target == reportID && (e.Action == ActionReportReferred || e.Action == ActionDangerReported) {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
 func (m *memStore) AllAudit(context.Context) ([]AuditEntry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

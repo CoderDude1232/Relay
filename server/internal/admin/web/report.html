@@ -50,6 +50,56 @@
           {{else}}<p class="muted">The reporter gave only a reason.</p>{{end}}
         {{end}}
       </section>
+      <section id="authorities">
+        <div class="card-head"><h2>Authorities</h2>{{with $.Referrals}}<span class="pill good">{{len .}} recorded</span>{{end}}</div>
+        {{with $.Referrals}}
+        <ul class="records">
+          {{range .}}<li><strong>{{if eq .Action "danger_to_life_reported"}}Danger to life{{else}}Referred{{end}}</strong> · {{.Detail}}<br><span class="muted small">{{time .At}} by {{.Actor}}</span></li>{{end}}
+        </ul>
+        {{end}}
+        {{if $.ReferralsErr}}<p class="error">Couldn't read the referrals recorded for this report.</p>{{end}}
+
+        <details class="authority"{{if $.Urgent}} open{{end}}>
+          <summary class="danger-summary">Danger to life</summary>
+          <p class="small">If anything suggests someone could be hurt soon, call first and act on the account after. The standard asks for this as soon as practicable.</p>
+          <ul class="agencies">
+            {{range $.DangerAgencies}}{{if ne .Key "other"}}<li><strong>{{.Name}}</strong>{{if .Phone}} <span class="mono big">{{.Phone}}</span>{{end}}{{if .URL}} <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.URL}}</a>{{end}}<br><span class="muted small">{{.Note}}</span></li>{{end}}{{end}}
+          </ul>
+          <p class="small">Tell them it's an online threat on Relay, an end-to-end encrypted messenger, give them the details below, and say Relay can't read messages but has what the reporter forwarded.</p>
+          <form method="post" action="/reports/{{.ID}}/referral" class="record-form">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="kind" value="danger">
+            <label>Who you told<select name="agency" required>{{range $.DangerAgencies}}<option value="{{.Key}}">{{.Name}}</option>{{end}}</select></label>
+            <label>Their reference (optional)<input type="text" name="reference" maxlength="100" autocomplete="off"></label>
+            <label>Note (optional)<input type="text" name="note" maxlength="500" autocomplete="off"></label>
+            <button type="submit" class="danger small">Record call</button>
+          </form>
+        </details>
+
+        <details class="authority"{{if $.Urgent}} open{{end}}>
+          <summary>Refer to authorities</summary>
+          {{if eq .Reason "child_safety"}}<p class="small">New child abuse material must be notified as soon as practicable. Never download, copy or forward the material itself: give them the fingerprints.</p>
+          {{else if eq .Reason "terrorism"}}<p class="small">Pro-terror material must be notified to an organisation that verifies it. Never download, copy or forward the material itself.</p>{{end}}
+          <ul class="agencies">
+            {{range $.Agencies}}{{if ne .Key "other"}}<li><strong>{{.Name}}</strong>{{if .Phone}} <span class="mono big">{{.Phone}}</span>{{end}}{{if .URL}} <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.URL}}</a>{{end}}<br><span class="muted small">{{.Note}}</span></li>{{end}}{{end}}
+          </ul>
+          <form method="post" action="/reports/{{.ID}}/referral" class="record-form">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="kind" value="refer">
+            <label>Referred to<select name="agency" required>{{range $.Agencies}}<option value="{{.Key}}">{{.Name}}</option>{{end}}</select></label>
+            <label>Their reference (optional)<input type="text" name="reference" maxlength="100" autocomplete="off"></label>
+            <label>Note (needed for Other)<input type="text" name="note" maxlength="500" autocomplete="off"></label>
+            <button type="submit" class="small">Record referral</button>
+          </form>
+        </details>
+
+        <details class="authority">
+          <summary>What to give them</summary>
+          <p class="muted small">Copy this into their form, or read it out.{{if not $.Content}} Open the report's content first to add the messages and fingerprints (that's logged).{{end}}</p>
+          <textarea readonly rows="10" class="mono">{{$.Summary}}</textarea>
+        </details>
+      </section>
+
       {{if and (not .ReportedDeleted) $.Devices}}
       <section>
         <div class="card-head"><h2>Devices</h2></div>
