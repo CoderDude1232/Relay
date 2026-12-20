@@ -2026,6 +2026,7 @@ private struct ConversationRow: View {
         case .delivered: "checkmark.circle"
         case .read:      "checkmark.circle.fill"
         case .failed:    "exclamationmark.circle"
+        case .waiting:   "clock"
         default:         nil
         }
     }

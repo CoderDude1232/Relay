@@ -376,6 +376,7 @@ final class AppModel {
         if service.connectionState == .connected {
             _ = await service.processPendingShare()
             await service.flushDueScheduledMessages()
+            await service.resendWaitingSends()
         }
 
         if wasDisconnected { service.stop() }

@@ -3368,6 +3368,11 @@ private struct MessageRow: View {
                 Task { await service.retrySend(message) }
             })
         }
+        if message.isOutgoing && message.status == .waiting, let peer = service.peerAccountIfDirect(conversationId) {
+            items.append(.init(label: "Try Now", icon: "arrow.clockwise") {
+                Task { await service.resendWaitingSends(peer: peer, force: true) }
+            })
+        }
         items.append(.init(label: "Reply", icon: "arrowshape.turn.up.left") { onReply() })
         if message.isOutgoing && message.attachments.isEmpty {
             items.append(.init(label: "Edit", icon: "pencil") { onEdit() })
@@ -3705,7 +3710,7 @@ private struct MessageBubble: View {
                                 .transition(.opacity.combined(with: .move(edge: .top)))
                         }
                     }
-                    if effectiveStatus == .failed {
+                    if effectiveStatus == .failed || effectiveStatus == .waiting {
                         // The long "Not Delivered · Tap to Retry" beside the
                         // text would squeeze it to a word per line.
                         VStack(alignment: .trailing, spacing: 4) {
@@ -3989,6 +3994,17 @@ private struct MessageBubble: View {
             .onTapGesture { Task { await service.retrySend(message) } }
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel("Not delivered. Try again")
+        case .waiting:
+            // Held on this phone until they sign in on a device.
+            let onColour = message.isOutgoing && onBubble
+            HStack(spacing: 3) {
+                Image(systemName: "clock")
+                Text("Waiting for them to sign in")
+                    .fontWeight(.semibold)
+            }
+            .foregroundStyle(onColour ? Color.white.opacity(0.85) : Color.secondary)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Waiting. They aren't signed in on any device yet; it sends when they are.")
         case .received:
             EmptyView()
         }

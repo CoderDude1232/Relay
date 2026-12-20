@@ -108,6 +108,9 @@ public struct StoredGroup: Sendable, Equatable {
 public enum MessageStatus: String, Sendable {
     case sending, sent, delivered, read, failed
     case received
+    /// Held on this device: the recipient has no device signed in, so there's
+    /// no key to encrypt for yet. Sent when one signs in.
+    case waiting
 }
 
 /// Snapshot of the quoted message, so a reply renders without a lookup and

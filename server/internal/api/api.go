@@ -2544,6 +2544,12 @@ func (s *Server) handleGetKeys(w http.ResponseWriter, r *http.Request, dev *stor
 	}
 	bundles, err := s.store.TakePreKeyBundles(account, deviceIDs, allowOneTime)
 	if errors.Is(err, store.ErrNotFound) {
+		// An account signed out everywhere: the sender's app holds the
+		// message until a device signs in (it knows the account id already).
+		if exists, _ := s.store.AccountExists(account); exists && len(deviceIDs) == 0 {
+			httpError(w, http.StatusNotFound, errNoDevices)
+			return
+		}
 		httpError(w, http.StatusNotFound, "unknown account/device or keys not yet uploaded")
 		return
 	}
@@ -2556,6 +2562,10 @@ func (s *Server) handleGetKeys(w http.ResponseWriter, r *http.Request, dev *stor
 	accessKey, _ := s.store.AccessKey(account)
 	writeKeyBundles(w, bundles, accessKey)
 }
+
+// errNoDevices answers a bundle fetch for an account that exists but has no
+// device signed in. Apps match on "no devices".
+const errNoDevices = "account has no devices signed in"
 
 // handleGetKeysSealed serves prekey bundles to an anonymous caller holding the
 // account's sealed-sender access key, so the relay can't record who fetches
@@ -2609,6 +2619,11 @@ func (s *Server) handleGetKeysSealed(w http.ResponseWriter, r *http.Request) {
 	}
 	bundles, err := s.store.TakePreKeyBundles(account, deviceIDs, allowOneTime)
 	if errors.Is(err, store.ErrNotFound) {
+		// The access key already proved the account exists.
+		if len(deviceIDs) == 0 {
+			httpError(w, http.StatusNotFound, errNoDevices)
+			return
+		}
 		httpError(w, http.StatusNotFound, "unknown device or keys not yet uploaded")
 		return
 	}

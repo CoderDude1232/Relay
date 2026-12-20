@@ -719,6 +719,8 @@ final class MessagingService {
         if relayUnreachable { relayUnreachable = false }
         Task { await syncProfilesAfterConnecting() }
         Task { await resendPendingSends() }
+        Task { await resendWaitingSends() }
+        startWaitingChecks()
         onConnected?()
     }
 
@@ -1418,6 +1420,11 @@ final class MessagingService {
         }
         // Opt-in random send delay (cover traffic).
         await applySendJitter()
+        // Anything still held for this person goes first, so it stays in order.
+        if group == nil, let peer = try? peerAccount(for: conversationId),
+           waitingSends().contains(where: { $0.peer == peer }) {
+            await resendWaitingSends(peer: peer, force: true)
+        }
         await transmit(
             messageId: localId, conversationId: conversationId, body: text,
             timestamp: timestamp, replyTo: replyTo, attachments: stored, silent: silent
@@ -1642,12 +1649,32 @@ final class MessagingService {
                 try await sendContent(try content.serializedData(), toPeer: peer, clientTimestamp: timestamp)
                 try storage.messages.updateStatus(messageId: messageId, status: .sent)
                 markSendPending(messageId, false)
+                clearWaiting(messageId)
                 donateInteraction(peerAccount: peer, conversationId: conversationId)
                 await sendSyncToOwnDevices(content: content, peer: peer, timestamp: timestamp)
             }
+        } catch let error where Self.isRecipientSignedOut(error) && group(for: conversationId) == nil {
+            // Nobody to encrypt for: hold it here until they sign in.
+            log.info("send held: recipient has no device signed in")
+            try? storage.messages.updateStatus(messageId: messageId, status: .waiting)
+            markSendPending(messageId, false)
+            if let peer = try? peerAccount(for: conversationId) {
+                markWaiting(messageId, peer: peer)
+                // Their old devices are gone; fetch fresh ones next time.
+                try? storeKnownDevices([], ofPeer: peer)
+            }
+        } catch let error as SafetyNumberChangedError where waitingSends().contains(where: { $0.id == messageId }) {
+            // They've signed in again with a new key the directory hasn't
+            // confirmed yet (it does within minutes) or that needs accepting:
+            // keep holding it. It goes once the key is confirmed or accepted.
+            log.info("held send: their new key isn't confirmed yet")
+            try? storage.messages.updateStatus(messageId: messageId, status: .waiting)
+            markSendPending(messageId, false)
+            noteBlockedSafetyWarning(peer: error.peer)
         } catch {
             log.error("send failed: \(PrivacyRedactor.error(error))")
             try? storage.messages.updateStatus(messageId: messageId, status: .failed)
+            if !Self.isTransientSendError(error) { clearWaiting(messageId) }
             if Self.isTransientSendError(error) {
                 // Resent by itself once the connection is back; Retry still works.
                 Task {
@@ -1669,6 +1696,143 @@ final class MessagingService {
         }
         refreshConversations()
         refreshActiveMessages(ifShowing: conversationId)
+    }
+
+    // MARK: Waiting for the recipient to sign in
+
+    /// A message held because its recipient had no device signed in. The
+    /// relay can't keep it for them: it's encrypted for specific devices, and
+    /// there were none. This phone tries again until one signs in.
+    struct WaitingSend: Codable, Equatable {
+        let id: String
+        let peer: String
+        /// When it first had to wait (unix ms).
+        let since: Int64
+    }
+
+    private static let waitingSendsKey = "send.waiting"
+    /// How long a message waits before it's marked Not Delivered.
+    static let waitingGiveUp: TimeInterval = 30 * 24 * 3600
+    /// How often one person's devices are checked, at most.
+    private static let waitingCheckEvery: TimeInterval = 5 * 60
+
+    private var waitingCheckedAt: [String: Date] = [:]
+    private var isResendingWaiting = false
+    private var waitingChecks: Task<Void, Never>?
+
+    /// The other person in a one-to-one chat (nil for groups).
+    func peerAccountIfDirect(_ conversationId: String) -> String? {
+        guard group(for: conversationId) == nil else { return nil }
+        return (try? peerAccount(for: conversationId)) ?? nil
+    }
+
+    /// The relay's answer for an account with no device signed in.
+    static func isRecipientSignedOut(_ error: Error) -> Bool {
+        if case RelayAPIError.http(404, let message) = error { return message.contains("no devices") }
+        return false
+    }
+
+    func waitingSends() -> [WaitingSend] {
+        guard let data = (try? storage.database.query(
+            "SELECT value FROM kv WHERE key = ?", [.text(Self.waitingSendsKey)]).first?.first?.data) ?? nil
+        else { return [] }
+        return (try? JSONDecoder().decode([WaitingSend].self, from: data)) ?? []
+    }
+
+    private func saveWaitingSends(_ list: [WaitingSend]) {
+        guard let data = try? JSONEncoder().encode(Array(list.suffix(500))) else { return }
+        try? storage.database.run("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
+                                  [.text(Self.waitingSendsKey), .blob(data)])
+    }
+
+    private func markWaiting(_ messageId: String, peer: String) {
+        var list = waitingSends()
+        guard !list.contains(where: { $0.id == messageId }) else { return }
+        list.append(WaitingSend(id: messageId, peer: peer, since: Int64(Date().timeIntervalSince1970 * 1000)))
+        saveWaitingSends(list)
+    }
+
+    private func clearWaiting(_ messageId: String) {
+        let list = waitingSends()
+        guard list.contains(where: { $0.id == messageId }) else { return }
+        saveWaitingSends(list.filter { $0.id != messageId })
+    }
+
+    /// Checks every so often while connected (connecting and background
+    /// refresh check too).
+    private func startWaitingChecks() {
+        guard waitingChecks == nil else { return }
+        waitingChecks = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(Self.waitingCheckEvery))
+                guard let self, self.connectionState == .connected else { continue }
+                await self.resendWaitingSends()
+            }
+        }
+    }
+
+    /// Tries held messages again, oldest first, one person at a time; stops
+    /// for a person at the first message that still has to wait. A message
+    /// waiting longer than `waitingGiveUp` becomes Not Delivered. `force`
+    /// skips the five-minute spacing (sending to them, or Try Now).
+    func resendWaitingSends(peer only: String? = nil, force: Bool = false) async {
+        guard !isResendingWaiting else { return }
+        isResendingWaiting = true
+        defer { isResendingWaiting = false }
+        let list = waitingSends()
+        guard !list.isEmpty else { return }
+        let giveUpBefore = Int64(Date().addingTimeInterval(-Self.waitingGiveUp).timeIntervalSince1970 * 1000)
+        var touched = Set<String>()
+        var byPeer: [String: [WaitingSend]] = [:]
+        for item in list {
+            if item.since < giveUpBefore {
+                if let row = try? storage.database.query(
+                    "SELECT conversation_id, status FROM messages WHERE id = ?", [.text(item.id)]).first,
+                   row[1].string == MessageStatus.waiting.rawValue {
+                    try? storage.messages.updateStatus(messageId: item.id, status: .failed)
+                    if let c = row[0].string { touched.insert(c) }
+                }
+                clearWaiting(item.id)
+                continue
+            }
+            byPeer[item.peer, default: []].append(item)
+        }
+        for (peer, items) in byPeer {
+            if let only, only != peer { continue }
+            if !force, let last = waitingCheckedAt[peer], Date().timeIntervalSince(last) < Self.waitingCheckEvery { continue }
+            waitingCheckedAt[peer] = Date()
+            var ready: [(WaitingSend, StoredMessage)] = []
+            for item in items {
+                guard let row = try? storage.database.query(
+                    "SELECT conversation_id, status FROM messages WHERE id = ? AND is_outgoing = 1", [.text(item.id)]).first,
+                    let conversationId = row[0].string,
+                    // Interrupted mid-retry (the app closed) leaves it failed.
+                    row[1].string == MessageStatus.waiting.rawValue || row[1].string == MessageStatus.failed.rawValue,
+                    let message = (try? storage.messages.messages(in: conversationId, limit: 1000))?
+                        .first(where: { $0.id == item.id })
+                else { clearWaiting(item.id); continue }
+                ready.append((item, message))
+            }
+            for (_, message) in ready.sorted(by: { $0.1.timestamp < $1.1.timestamp }) {
+                try? storage.messages.updateStatus(messageId: message.id, status: .sending)
+                refreshActiveMessages(ifShowing: message.conversationId)
+                await transmit(
+                    messageId: message.id, conversationId: message.conversationId, body: message.body,
+                    timestamp: message.timestamp, replyTo: message.replyTo, attachments: message.attachments
+                )
+                touched.insert(message.conversationId)
+                // Still nobody signed in: the rest wait too.
+                if waitingSends().contains(where: { $0.id == message.id }),
+                   let row = try? storage.database.query("SELECT status FROM messages WHERE id = ?", [.text(message.id)]).first,
+                   row[0].string != MessageStatus.sent.rawValue {
+                    break
+                }
+            }
+        }
+        if !touched.isEmpty {
+            refreshConversations()
+            for c in touched { refreshActiveMessages(ifShowing: c) }
+        }
     }
 
     // MARK: Automatic resend
@@ -4426,7 +4590,16 @@ final class MessagingService {
         // Receipts (silent) and typing (ephemeral) carry nothing; they may go
         // out while a safety-number change is pending.
         if !ephemeral && !silent {
-            try requireAcknowledgedIdentity(forPeer: account)
+            do {
+                try requireAcknowledgedIdentity(forPeer: account)
+            } catch is SafetyNumberChangedError {
+                // Someone signed out everywhere has no key to check: the
+                // refresh throws "no devices" and the message waits; the check
+                // runs again when they sign in. Otherwise the refresh may let
+                // the key directory confirm the new key.
+                try await refreshSessions(withPeer: account)
+                try requireAcknowledgedIdentity(forPeer: account)
+            }
         }
         // Pad ephemeral frames too, so size doesn't reveal the message kind.
         let payloadPlaintext = try ContentPadding.pad(plaintext)
@@ -5701,6 +5874,11 @@ final class MessagingService {
         let current = Set(try storage.signalStore.identityKeys(address: peer))
         guard !current.isEmpty else { return }
         try acknowledgeIdentities(current, forPeer: peer)
+        // Messages held for them can go now (accepted, scanned, or confirmed
+        // by the key directory).
+        if waitingSends().contains(where: { $0.peer == peer }) {
+            Task { await self.resendWaitingSends(peer: peer, force: true) }
+        }
     }
 
     /// The key directory just confirmed `key` as `peer`'s published key. If
