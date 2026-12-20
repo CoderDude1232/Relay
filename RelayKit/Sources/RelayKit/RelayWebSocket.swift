@@ -25,6 +25,9 @@ public enum RelayEvent: Sendable {
     /// How the account signs in changed, from another of its devices
     /// (`kind` as in relay.proto's AccountNotice).
     case accountNotice(kind: String, timeMs: Int64)
+    /// The Relay team's update on a report this account filed (relay.proto's
+    /// ReportUpdate): which report, its status, and who it was about.
+    case reportUpdate(ref: String, status: String, reportedUsername: String, timeMs: Int64)
     /// The connection ended; the stream finishes after this event.
     case disconnected
 }
@@ -273,6 +276,9 @@ public actor RelayWebSocket {
                 eventContinuation?.yield(.deviceListChanged(DeviceListChangedEvent(change)))
             case .accountNotice(let notice):
                 eventContinuation?.yield(.accountNotice(kind: notice.kind, timeMs: notice.timeMs))
+            case .reportUpdate(let update):
+                eventContinuation?.yield(.reportUpdate(ref: update.reportRef, status: update.status,
+                                                       reportedUsername: update.reportedUsername, timeMs: update.timeMs))
             case .none:
                 break
             }

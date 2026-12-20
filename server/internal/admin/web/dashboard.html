@@ -1,0 +1,122 @@
+{{template "head" "Health"}}
+<meta http-equiv="refresh" content="30; url=/?auto=1">
+</head>
+<body>
+{{template "topbar" .PageHeader}}
+<main>
+  <div class="page-head">
+    <div>
+      <h1>Health</h1>
+      <p class="muted small">Updated {{.Now.UTC.Format "15:04:05"}} UTC · refreshes every 30 seconds (that doesn't keep you signed in).</p>
+    </div>
+  </div>
+  {{if .DBErr}}<p class="error">Some numbers couldn't be read from the database.</p>{{end}}
+  <div class="grid">
+    <section>
+      <h2>Relay</h2>
+      {{if .RelaydErr}}
+        <p class="bad">relayd isn't answering on its admin socket.</p>
+      {{else}}{{with .Relayd}}
+        <dl>
+          <dt>Status</dt><dd><span class="pill good">Running</span></dd>
+          <dt>Version</dt><dd><code>{{.Version}}</code></dd>
+          <dt>Uptime</dt><dd>{{duration $.Uptime}}</dd>
+          <dt>Connected devices</dt><dd>{{.Connections}}</dd>
+        </dl>
+      {{end}}{{end}}
+      {{with .Totals}}
+        <dl>
+          <dt>Queued envelopes</dt><dd>{{.Queued}}</dd>
+          <dt>Oldest queued</dt><dd>{{if .OldestQueuedMs}}{{ago $.OldestAge}}{{else}}none{{end}}</dd>
+          <dt>Database</dt><dd>{{bytes .DatabaseBytes}}</dd>
+        </dl>
+      {{end}}
+    </section>
+
+    <section>
+      <h2>Storage</h2>
+      {{with .Relayd}}
+        <dl>
+          <dt>Attachments</dt>
+          <dd>{{bytes .AttachmentUsed}}{{if .AttachmentCap}} of {{bytes .AttachmentCap}}{{end}}</dd>
+        </dl>
+        {{if .AttachmentCap}}<meter min="0" max="{{.AttachmentCap}}" high="{{.AttachmentCap}}" value="{{.AttachmentUsed}}"></meter>{{end}}
+        {{with .History}}
+        <dl>
+          <dt>History, free on this box</dt>
+          <dd {{if lt .LocalFreeBytes .LocalMinFree}}class="warn"{{end}}>{{bytes .LocalFreeBytes}} (overflow below {{bytes .LocalMinFree}})</dd>
+          <dt>History overflow (historyd)</dt>
+          <dd>{{if not .RemoteConfigured}}not set up{{else if .RemoteHealthy}}<span class="good">healthy</span>{{else}}<span class="bad">unhealthy</span>{{end}}</dd>
+        </dl>
+        {{end}}
+      {{else}}<p class="muted">Needs relayd.</p>{{end}}
+    </section>
+
+    <section>
+      <h2>Calls</h2>
+      {{with .Relayd}}
+        {{if not .TURNConfigured}}<p class="muted">TURN isn't configured.</p>{{else}}
+        <dl>
+          <dt>New calls use</dt>
+          <dd>{{if .TURNHealthy}}<span class="good">our coturn</span>{{else}}<span class="warn">Cloudflare (failover)</span>{{end}}</dd>
+          <dt>Failover to Cloudflare</dt><dd>{{if .TURNFailover}}on{{else}}off{{end}}</dd>
+        </dl>
+        {{with .TURNAgent}}
+        <dl>
+          <dt>coturn load</dt><dd>{{if .Overloaded}}<span class="bad">overloaded: {{.Reason}}</span>{{else}}normal{{end}}</dd>
+          <dt>Transfer this month</dt>
+          <dd>{{printf "%.0f" .MonthUsedGB}} GB{{if .MonthLimitGB}} of {{printf "%.0f" .MonthLimitGB}} GB{{end}}</dd>
+        </dl>
+        {{if .MonthLimitGB}}<meter min="0" max="{{.MonthLimitGB}}" high="{{printf "%.0f" (mul .MonthLimitGB 0.9)}}" value="{{.MonthUsedGB}}"></meter>{{end}}
+        {{end}}
+        {{end}}
+      {{else}}<p class="muted">Needs relayd.</p>{{end}}
+    </section>
+
+    <section>
+      <h2>Codes sent today</h2>
+      {{with .Relayd}}
+        <dl>
+          <dt>SMS (Twilio)</dt>
+          <dd>{{if .PhoneConfigured}}{{.PhoneSentToday}} of {{.PhoneDailyCap}}{{else}}not set up{{end}}</dd>
+          <dt>Email (Resend)</dt>
+          <dd>{{if .EmailConfigured}}{{.EmailSentToday}} of {{.EmailDailyCap}}{{else}}not set up{{end}}</dd>
+        </dl>
+        {{if .PhoneConfigured}}<meter min="0" max="{{.PhoneDailyCap}}" high="{{.PhoneDailyCap}}" value="{{.PhoneSentToday}}"></meter>{{end}}
+        <p class="muted small">Counted since relayd started, reset at 00:00 UTC.</p>
+      {{else}}<p class="muted">Needs relayd.</p>{{end}}
+    </section>
+
+    <section>
+      <h2>Accounts</h2>
+      {{with .Totals}}
+        <dl>
+          <dt>Accounts</dt><dd>{{.Accounts}}</dd>
+          <dt>Devices</dt><dd>{{.Devices}}</dd>
+          <dt>Abuse reports held</dt><dd>{{.Reports}}</dd>
+          <dt>Waiting for review</dt><dd>{{if .OpenReports}}<a href="/reports" class="warn">{{.OpenReports}}</a>{{else}}0{{end}}</dd>
+          <dt>Appeals waiting</dt><dd>{{if .OpenAppeals}}<a href="/appeals" class="warn">{{.OpenAppeals}}</a>{{else}}0{{end}}</dd>
+        </dl>
+      {{end}}
+      {{if .Signups}}
+      <h3>New accounts, last 14 days</h3>
+      <table class="signups">
+        {{range .Signups}}<tr><td>{{.Date}}</td><td><meter min="0" max="{{$.SignupMax}}" value="{{.Count}}"></meter></td><td class="num">{{.Count}}</td></tr>{{end}}
+      </table>
+      {{end}}
+    </section>
+
+    <section class="wide">
+      <h2>Audit log</h2>
+      <p>{{if .ChainOK}}<span class="pill good">Chain intact</span>{{else}}<span class="pill bad">Chain broken at entry {{.ChainBad}}</span>{{end}} <span class="muted small">{{.AuditRows}} entries</span></p>
+      <table>
+        <thead><tr><th>When</th><th>Who</th><th>What</th><th>Detail</th></tr></thead>
+        <tbody>
+        {{range .Audit}}<tr><td class="small muted">{{time .At}}</td><td>{{.Actor}}</td><td><code>{{.Action}}</code></td><td>{{.Detail}}</td></tr>{{end}}
+        </tbody>
+      </table>
+    </section>
+  </div>
+</main>
+</body>
+</html>

@@ -51,6 +51,26 @@ public enum ProfileText {
         return String(text.prefix(maxBioLength)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// A phone number shown on a profile: "+" and 6 to 15 digits (E.164),
+    /// spaces and dashes dropped. Nil if it isn't one.
+    public static func phone(_ raw: String) -> String? {
+        let kept = raw.filter { !" -().".contains($0) }
+        guard kept.hasPrefix("+") else { return nil }
+        let digits = kept.dropFirst()
+        guard (6...15).contains(digits.count), digits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return "+" + digits
+    }
+
+    /// An email address shown on a profile: one "@", a dotted domain, no
+    /// spaces or invisible characters, at most 254. Nil if it isn't one.
+    public static func email(_ raw: String) -> String? {
+        let text = raw.trimmingCharacters(in: .whitespaces)
+        guard text.count <= 254, text == stripInvisible(text, keepNewlines: false),
+              text.range(of: #"^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$"#, options: .regularExpression) != nil
+        else { return nil }
+        return text
+    }
+
     /// Links kept only when they're http(s) URLs with a host.
     public static func links(_ raw: [(label: String, url: String)]) -> [(label: String, url: String)] {
         raw.compactMap { link -> (label: String, url: String)? in

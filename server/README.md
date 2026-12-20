@@ -36,6 +36,12 @@ falls back to plaintext). For a remote DB use `sslmode=verify-full`.
 | `-history-min-free` | `2147483648` (2 GiB) | Free bytes to keep on the `-history-dir` filesystem. Below it, new segments go to `-history-remote-url`. |
 | `-history-remote-url` | (none) | historyd base URL, e.g. `https://turn.relaymsg.app:9479`. Empty = no failover (a full local disk means `507`). |
 | `-history-remote-secret-file` | (none) | File holding the secret shared with historyd (≥ 32 bytes, e.g. `openssl rand -hex 32`). Required with `-history-remote-url`. |
+| `-admin-socket` | (none) | Unix socket for relayadmin: `GET /status` and the account actions (see *Admin panel*). Empty = off. Never on the public listener. |
+| `-devicecheck-key` | (none) | Path to a `.p8` key with DeviceCheck enabled; turns on device bans (see *Bans*). Team id = `-apns-team-id`. |
+| `-devicecheck-key-id` | (none) | That key's id. |
+| `-devicecheck-allow-development` | false | Also read DeviceCheck tokens from Xcode-installed builds (tried after production). |
+| `-require-device-check` | false | Refuse sign-up and sign-in without a readable token (`403 "device check required; update Relay"` / `"device check failed"`). Only once every build in use sends one. |
+| `-admin-socket-group` | (none) | Group given read/write on `-admin-socket` (mode `0660`), normally `relayadmin`. Empty = relayd's own group. |
 
 HTTP server limits: 10 s to read request headers, 16 KiB max headers, 120 s
 keep-alive idle timeout, and per-request deadlines of 30 s (read) / 60 s
@@ -106,6 +112,90 @@ Regenerate Go code after editing the protos:
 ```
 
 ## Authentication
+
+**Suspended accounts.** While an admin has suspended an account, every
+authenticated request from it (REST and the WebSocket upgrade) gets
+`403 {"error":"account suspended"}`, except `DELETE /v1/accounts/me` with
+the step-up routes it may need (`POST /v1/accounts/me/two-step/challenge`,
+`…/two-step/verify`, `…/account-password/evaluate`), `DELETE
+/v1/devices/{id}` and `PUT /v1/devices/auth-key`. Suspending closes the
+account's sockets (close reason `account suspended`). When the admin's
+action named the rule broken (the report's reason, sent by the panel as
+`{"rule": "spam"}` on `suspend`, `ban` and `block-devices`), the 403 adds it:
+`{"error":"account suspended","rule":"spam"}`, and an authenticated `device
+not allowed` carries the device's block rule, else its account's. Sign-in
+refusals can't: nothing links a banned device to an account any more.
+Unsuspending or unblocking clears the rule. Suspending with the rule
+`child_safety` or `terrorism` also blocks every device of the account, as
+`block-devices` would (refused now, marked with Apple when it can be), so a
+new account can't be made on them while the report is looked into; the
+admin socket then answers `200` with the `{marked, pending}` result instead
+of `204`. Unsuspending leaves those devices blocked (`unblock-devices` lifts
+it). Mail to the account
+still queues. A sender certificate it already holds keeps working for
+sealed sends until it expires.
+
+**Bans.** When an admin bans an account (`POST /accounts/{id}/ban` on the
+admin socket → `200 {deleted, pending}`), relayd suspends it, records its
+email token, phone token, identity link and Supabase user id in
+`banned_identifiers` (as SHA-256(kind ‖ 0 ‖ value)), and sets DeviceCheck
+bit0 on every device using the newest token that device sent. Once every
+device is marked the account is deleted; until then it stays suspended and
+each remaining device is marked on its next request that carries a token.
+A database trigger refuses any account write that sets a banned
+identifier: `403 {"error":"not allowed"}`.
+
+The app sends `Relay-Device-Check: <DCDevice token, base64>` on sign-up and
+sign-in requests (`POST /v1/accounts`, `/v1/accounts/oauth`,
+`/v1/accounts/recover`, `/v1/accounts/password-reset`,
+`/v1/accounts/two-step`, `/v1/accounts/recovery-key/signin`,
+`/v1/email/code`, `/v1/email/verify`, `/v1/identity/apple`,
+`/v1/identity/google`, `/v1/phone/start`, `/v1/phone/signin`,
+`/v1/phone/signup`, `/v1/passkeys/login`, `/v1/passkeys/signup/options`,
+`/v1/passkeys/signup`, `/v1/provisioning-sessions`) and now and then on an
+authenticated request, where relayd keeps it as that device's newest
+token. A device whose bit0 is set gets `403 {"error":"device not allowed"}`
+on all of those. Without a header the request is let through (unless
+`-require-device-check`); if Apple doesn't answer, it's let through and
+logged.
+
+**Blocking devices** without touching the account: `POST
+/accounts/{id}/block-devices {"devices": [1, 2]}` on the admin socket →
+`200 {marked, pending}` (`404` if none of them exist). Each device is
+refused at once (`403 {"error":"device not allowed"}` on every
+authenticated request, with or without a token; its socket is closed) and
+DeviceCheck bit0 is set with its newest token, or on its next request that
+carries one (`pending`). The account isn't suspended, deleted or banned;
+it can still sign in on another device. After any `device not allowed` the
+app sends a token on its next request. A blocked device whose bit0 is clear
+again (an approved appeal) is let back in on its next request that carries
+a token. An admin can also undo a block directly: `POST
+/accounts/{id}/unblock-devices {"devices": [3]}` → `200 {cleared,
+unconfirmed}` (`404` if none of them are blocked) clears bit0 with the
+device's newest token and lets it back in; `unconfirmed` counts devices
+whose bit Apple wouldn't clear (they're refused wherever they send a token
+until a review clears it).
+
+**Appeals** (a blocked iPhone sold on, or a ban made in error). All three
+are unauthenticated:
+
+- `POST /v1/device-check/appeals {message}` with `Relay-Device-Check` →
+  `201 {id, secret}`. Only a device whose bit0 is set may ask (`409`
+  otherwise); message ≤ 1000 characters; 3 a day per IP. relayd keeps the
+  token, the message, the month Apple says the bits last changed, and
+  SHA-256 of the secret (which the app keeps in its Keychain).
+- `POST /v1/device-check/appeals/{id}/status {secret}` → `200 {status}`:
+  `open`, `approved`, `declined` or `redeemed`. An unknown id and a wrong
+  secret both get `404`.
+- `POST /v1/device-check/appeals/{id}/redeem {secret}` with
+  `Relay-Device-Check` → `204` once bit0 is cleared; `409 {error, status}`
+  unless approved.
+
+An admin decides on the admin socket (`POST /appeals/{id}/approve` →
+`200 {cleared}`, `POST /appeals/{id}/decline`; `409` once decided).
+Approving clears bit0 with the stored token straight away if Apple still
+takes it (`cleared`); otherwise the phone's next redeem does. The stored
+token is dropped once decided; appeals are deleted after 180 days.
 
 Authenticated endpoints use **Relay-Sig v2** per-request signatures:
 
@@ -231,6 +321,21 @@ Kinds: `passkey_added`, `passkey_removed`, `recovery_key_set`,
 `email_removed`, `email_changed`, `phone_added`, `phone_removed`,
 `two_step_changed`.
 
+### Report updates
+
+The admin panel can tell a report's reporter where it stands: relayadmin calls
+`POST /reports/{id}/update {"status"}` on the admin socket (`reviewing`, `actioned`
+or `no_action`; `404` unknown report, `409` anonymous, since there's nobody to tell).
+relayd queues a `ReportUpdate{report_ref, status, reported_username, time_ms}`
+(relay.proto) for every device of the reporter in `account_notices` (with
+`report_ref`, the first 8 hex digits of the report id upper-cased, and the reported
+username in `detail`) and delivers it like an account notice: at once to connected
+devices, after `QueueEmpty` to the rest, deleted once sent or after 30 days. It
+carries no report content. The last update is kept on the report
+(`reporter_update`, `reporter_update_at`) for the panel. The app shows it in the
+Relay ✓ chat (the Relay Team's end-to-end encrypted chat), where it also confirms
+each non-anonymous report when it's sent.
+
 ### Account password on the wire
 
 Clients never send the account password (the PIN), only keys derived from it.
@@ -298,12 +403,56 @@ fields instead. The chat-list blob's password slot uses a different derivation
 **Reserved usernames.** Nobody can take a name the app uses for you or its own
 chats, or one that would pass for staff or the system: `you`, `me`, `notetoself`,
 `system`, `admin`, `support`, `official`, `deleted` and similar, and anything
-starting with `relay`. Names are compared after lower-casing, reading look-alike
+containing `relay`. The one exception is the Relay Team account, whose `relay`
+username is set by hand (then `POST /accounts/{id}/reindex` on the admin socket
+refreshes its directory entries); the app gives the official chat and its ✓ only to
+that account's id, built into the app (`RelayCore/RelayTeam.swift`). Names are compared after lower-casing, reading look-alike
 digits and symbols as letters (`0`→o, `1`→i/l, `3`→e, `@`→a, …) and dropping
 everything but letters, so `Note_To_Self` and `re1ay` count. Registration, OAuth
 and passkey sign-up and rename answer `409 "username already taken"`, and
 `/available` reports `false` (`internal/store/reserved_names.go`; the app applies
 the same rule to display names).
+
+**Blocked usernames.** Names that sexualise children or promote terrorism or
+violent extremism are refused the same way, as if taken, so nobody learns which
+word was caught (`internal/store/name_filter.go`). After the same normalizing,
+a short list of parts is matched anywhere in the name (`pedo`, `jailbait`,
+`alqaeda`, `heilhitler`, …), with a few ordinary words removed first
+(`torpedo`, `pedometer`, `stepped on`). The list is narrow on purpose: a common
+word in it would block real people. The app refuses the same names as display
+names (`RelayCore` `ReservedNames.isBlocked`); the relay never sees those.
+
+**Known fingerprints.** relayadmin keeps a list of hashes of known child abuse and
+terrorist material (`known_hashes`: kind `sha256`, `md5` or `pdq`, the hex value, a
+category `child_safety`, `terrorism` or `test`, source and note; removing one sets
+`removed_at`, rows are never deleted). The `admin_report_matches` view compares every
+reported file's fingerprints with it: SHA-256 and MD5 exactly, PDQ within 31 of 256
+bits (`bit_count` of the XOR, Postgres 14+), so a resized or recompressed copy of a
+photo matches too. `admin_reports.known_match` flags a report with a match, and the
+panel lists those first. Because matching is a query, an entry added later flags
+older reports as well. The app computes PDQ on the reporter's phone
+(`Relay/PDQHash.swift`, following Meta's reference); the relay never sees the files.
+PDQ alone doesn't survive cropping (trimming 8% off each side moves a photo's hash
+~95 bits), so the phone also hashes the photo's centre 95, 90, 85, 80, 75 and 70%
+(`report_attachments.pdq_crops`), and an entry added from a reported photo keeps them
+(`known_hashes.crops`). The view takes the closest pair of the entry's hashes and the
+file's, so a copy cropped evenly around the edges by up to about 15% a side still
+matches, whichever of the two was cropped; `cropped` says only a crop matched.
+Imported lists carry no crops, so against those only the reported photo's crops help
+(it's the bigger one).
+
+**Mail (relayadmin's Mail tab).** With `-resend-key-file`, relayd also pulls mail sent
+to `-inbox-domain`'s addresses (default `relaymsg.app`) from Resend's receiving API
+every `-inbox-every` (1m), and keeps a plain-text copy in `mail_messages` (HTML is
+converted to text; attachments are only described, the files stay with Resend). Mail
+for another domain on the same Resend team is skipped. It's sorted by the address it
+was sent to (`safety`, `abuse`, `security`, `legal`, `privacy`, `support`, `hello`,
+else `other`; a `+tag` is ignored). Copies older than two years are deleted.
+`-inbox=false` turns it off. The admin socket adds `POST /mail/sync` (check now →
+`{new}`), `POST /mail/{id}/reply` (`{body, by}` → sends a plain-text reply from the
+address the mail was sent to, with `In-Reply-To`/`References`, and stores it →
+`{id, to}`) and `POST /mail/{id}/files/{file}` (a fresh Resend link to a received file
+→ `{url, filename, contentType}`).
 
 **Username reuse cooldown.** Sealed-sender certificates carry the sender's
 username for up to 7 days, so a released name — renamed away from, or freed by
@@ -322,7 +471,7 @@ cooldown ends.
 
 | Method & path | Auth | Request → Response |
 |---|---|---|
-| `POST /v1/reports` | sig | `{reportedAccount, reason, details?, messages?}` → `204`. `reason` ∈ `spam`, `harassment`, `inappropriate`, `impersonation`, `other`. `details` ≤2000 chars; `messages` ≤10 entries of ≤4000 chars each — plaintext messages the reporter **explicitly chose to forward** (the only way message content ever reaches the relay). `400` bad reason / oversize / reporting yourself, `404` unknown `reportedAccount`, `429` >20 reports/reporter/24 h (in-memory sliding window, like the other limiters). Stored in the `reports` table (`id, reporter_account, reported_account, reason, details, messages, created_at`; `messages` is a JSON array as text), with **no foreign keys**: reports are moderation records, so a report *against* an account survives that account's deletion, while reports an account *filed* are deleted with it (its own data). No read API yet — query the table directly. |
+| `POST /v1/reports` | sig | `{reportedAccount, reason, details?, messages?, anonymous?}` → `204`. `reason` ∈ `spam`, `harassment`, `inappropriate`, `impersonation`, `child_safety`, `violence`, `terrorism`, `other`. `attachments` (≤10) describe attachments of those messages: `{message (index into messages), contentType, size, sha256? (hex, of the original file), md5? (32 hex, of the same bytes), pdq? (64 hex, a photo's PDQ perceptual hash), pdqCrops? (≤8 PDQ hashes of the photo's centre crops, only with `pdq`), filename?, data? (base64 copy, ≤2 MiB each, ≤4 MiB in all)}`; the fingerprints are checked against the known-material list (see *Known fingerprints*); a `child_safety` or `terrorism` report may describe attachments but never carry `data` (`400`), so the relay never holds suspected abuse or terrorist material. Copies go in `report_attachments` (deleted with the report); the panel shows them only to a session that opened the report's content. The body may be up to 6 MiB. `anonymous: true` stores the report with an empty `reporter_account`, so nobody reading reports can see who sent it (the daily cap still counts it, in memory only), and it isn't deleted with the reporter's account. `details` ≤2000 chars; `messages` ≤10 entries of ≤4000 chars each — plaintext messages the reporter **explicitly chose to forward** (the only way message content ever reaches the relay). `400` bad reason / oversize / reporting yourself, `404` unknown `reportedAccount`, `429` >20 reports/reporter/24 h (in-memory sliding window, like the other limiters). Stored in the `reports` table (`id, reporter_account, reported_account, reason, details, messages, created_at`; `messages` is a JSON array as text), with **no foreign keys**: reports are moderation records, so a report *against* an account survives that account's deletion, while reports an account *filed* are deleted with it (its own data). No read API yet — query the table directly. |
 
 ### Devices
 
@@ -350,7 +499,9 @@ cooldown ends.
 | `PUT /v1/keys` | sig | `{registrationId, identityKey, signedPreKey{keyId,publicKey,signature}, kyberPreKey{…}, oneTimePreKeys[{keyId,publicKey}], replaceOneTimePreKeys?}` → `204`. Identity/signed/Kyber **replace**; one-time keys **append** by default, or **replace** the device's whole pool when `replaceOneTimePreKeys:true` (deletes this device's existing one-time rows first, in the same transaction — used on fresh install/restore or desync heal so the relay never serves an orphaned key). ≤200 OTKs/upload, 100 uploads/account/hour. A device's stored one-time pool is capped at **2000** keys: an upload that would leave more is rejected whole with `409` (re-uploading existing key ids doesn't count twice; `replaceOneTimePreKeys` resets the pool). Kyber prekey is **required** (PQXDH). Optional `oneTimeKyberPreKeys[{keyId,publicKey,signature}]` (≤100/upload, pool ≤200/device) are served one per bundle fetch instead of the last-resort Kyber key while they last (same hand-out budgets as one-time prekeys); `replaceOneTimePreKeys` clears this pool too. |
 | `GET /v1/keys/count` | sig | → `{count, kyberCount}`. Replenish below ~20 one-time and ~10 one-time Kyber prekeys. |
 | `GET /v1/keys/{account}/sealed[?device=N]` | none (access key) | Header `Relay-Access-Key: <base64 32 bytes>` = the target's sealed-sender access key → same `{devices:[…]}` as below, **without** `accessKey`. Lets a client that knows a peer's access key fetch bundles anonymously, so the relay can't record who fetches whose keys. Clients learn the access key from the blinded directory (each bucket entry's `accessBox`: the key AES-GCM-sealed under the entry's token-derived key with AD `relay-access-key`, present once the account has published one; the directory is reindexed when it changes) — so even first contact by username, link or QR is anonymous — and keep it in their encrypted DB. Contacts also send their access key end-to-end in their profile update (`ProfileUpdate.access_key` in `content.proto`), which covers accounts that aren't discoverable. The signed fetch remains only for accounts the client has no access key for by either route. Wrong key, missing key and unknown account all → `403`. 300/IP/hour, 200 per (IP, target)/hour; one-time prekeys come out of the same per-target budget, with the source IP as the requester budget. |
-| `GET /v1/keys/{account}[?device=N]` | sig | → `{devices:[{deviceId, mailboxId, registrationId, identityKey, signedPreKey, kyberPreKey, oneTimePreKey|null}], accessKey?}`. Consumes one OTK per device; `null` when exhausted (degraded PQXDH). 200/(requester,target)/hour; own-account fetches exempt. **OTK hand-out budgets** (cross-account): at most 60 OTKs per target device per hour (across all requesters) and 300 per requesting account per hour (across all targets). Past either budget the bundle is still returned, with `oneTimePreKey: null` (signed + last-resort Kyber prekey only), and the pool is untouched. |
+| `PUT /v1/keys/envelope` | sig | `{keyId, publicKey, signature}` (base64; `publicKey` an X-Wing public key, **exactly 1216 bytes**; `signature` 64 bytes) → `204`. Publishes this device's post-quantum **envelope key**, replacing the previous one (see *Post-quantum envelope layer*). The relay doesn't check the signature; senders do. Shares the key upload limit (100/account/hour). |
+| `GET /v1/keys/{account}/envelope` | none (access key) | Header `Relay-Access-Key` as for the sealed bundle fetch → `{devices:[{deviceId, keyId, publicKey, signature}]}`, only devices that have published one. Uses up no prekeys. Wrong key, missing key and unknown account all → `403`. 300/IP/hour, or a `Relay-Token`. |
+| `GET /v1/keys/{account}[?device=N]` | sig | → `{devices:[{deviceId, mailboxId, registrationId, identityKey, signedPreKey, kyberPreKey, oneTimePreKey|null}], accessKey?}`. Consumes one OTK per device; `null` when exhausted (degraded PQXDH). 200/(requester,target)/hour; own-account fetches exempt. **OTK hand-out budgets** (cross-account): at most 60 OTKs per target device per hour (across all requesters) and 300 per requesting account per hour (across all targets). Past either budget the bundle is still returned, with `oneTimePreKey: null` (signed + last-resort Kyber prekey only), and the pool is untouched. An account that exists but has no device signed in (signed out everywhere) → `404 {"error": "account has no devices signed in"}`, also on the sealed fetch above; the sender's app then holds the message as *Waiting* and retries until a device signs in (30 days at most), since there's no device key to encrypt for. |
 
 ### Messaging
 
@@ -518,6 +669,22 @@ the newest message always gets a wake.
 `BadDeviceToken` from **both** the sandbox and production environments (or
 FCM answers `404`/`UNREGISTERED`), the stored token (APNs, VoIP or FCM) is
 cleared; the device must re-register it.
+
+**Post-quantum envelope layer.** libsignal's sealed-sender envelope (the
+layer that hides the sender) is X25519 only; a recording of it could be opened
+by a future quantum computer and show who wrote to whom (the message inside is
+already post-quantum: PQXDH plus the triple ratchet). So each device also
+publishes an X-Wing (ML-KEM-768 + X25519) envelope key with `PUT
+/v1/keys/envelope`, signed by the account identity key over
+`"relay-envelope-key-v1" ‖ keyId (4, big-endian) ‖ publicKey`, and rotates it
+every 30 days (a replaced key keeps working for 30 more). Senders fetch peers'
+keys with `GET /v1/keys/{account}/envelope`, keep only correctly signed ones,
+and wrap each sealed message: `0x51 ‖ keyId (4) ‖ X-Wing encapsulation (1120)
+‖ AES-256-GCM ciphertext` (HPKE base mode, X-Wing/HKDF-SHA256/AES-256-GCM, info
+`"relay-pq-envelope-v1" ‖ keyId`, the 5-byte header authenticated). The relay
+carries it like any sealed `content`. A device on an older build has no key and
+gets the bare sealed message; once a device has published a key, senders never
+fall back to sending it bare.
 
 **Ciphertext-in-push** (`PUT /v1/devices/me/push-content
 {includeContent:true}`; off per device until set, and the iOS app sets it on
@@ -1183,3 +1350,93 @@ at issuance, so the two can't be matched cryptographically. Timing and source
 address can still correlate them, so the app redeems after a random delay.
 Refunds can't be revoked early (status lasts at most to the end of the
 period). Flags: `-supporter-key`, `-supporter-allow-sandbox`.
+
+## Admin panel (`cmd/relayadmin`)
+
+Design: `docs/ADMIN_PANEL.md`. A separate binary, run as its own user, that
+listens on `127.0.0.1:8090` and is reached only through a Cloudflare Tunnel to
+`admin.relaymsg.app` behind Cloudflare Access. Stage 1 is a read-only health
+page; stage 2 adds the abuse-report queue, whose only write is a report's
+status; stage 3 adds suspending, unsuspending and deleting a reported
+account.
+
+- **Sign-in.** Every request needs a valid Cloudflare Access JWT
+  (`Cf-Access-Jwt-Assertion`: RS256, the team's issuer, the application's
+  AUD tag, unexpired, email in `-access-emails`); otherwise `403`. Then the
+  panel's own passkey (WebAuthn, RP id = the origin's host, user
+  verification required); the passkey must belong to the same email Access
+  signed in. Five failures in 15 minutes lock sign-in for 15 minutes.
+  Sessions are in memory only (restart = signed out): 15 minutes idle (the
+  page's automatic refresh doesn't count), 8 hours at most, cookie
+  `__Host-relayadmin` (`Secure`, `HttpOnly`, `SameSite=Strict`). Every POST
+  must carry the panel's `Origin`; sign-out also needs the session's CSRF
+  token. Strict CSP, no inline script.
+- **Passkeys** are added with `relayadmin enroll -email <access email> -name
+  <label>` over SSH, which prints a one-time link valid for 10 minutes. The
+  token rides in the URL fragment, so it never reaches a log.
+- **Audit log** (`admin_audit`): sign-ins, failures, lockouts, sign-outs,
+  enrolment links, enrolments, panel starts, every opening of a report's
+  content (`report_viewed`) and every status change (`report_status`, e.g.
+  `open → reviewed`). Each row's SHA-256 covers the
+  row and the previous row's hash (`relayadmin verify-audit` checks the
+  chain). Sign-in is refused, and the panel won't start, if the log can't be
+  written, and a report's content isn't shown, nor its status changed, unless
+  the entry was written first. Not swept.
+- **Reports** (`/reports`): the queue by status (`open`, `reviewed`,
+  `dismissed`, all), newest first, up to 200: reason, time, both accounts as
+  username + first 8 characters of the id ("deleted account" once gone), the
+  reported account's report count over 30 days, and how many messages and
+  whether a note were included, never the text. `POST /reports/{id}/content`
+  (CSRF) shows the note and forwarded messages; `POST /reports/{id}/status`
+  (CSRF) sets the status. `reports.status` (`open` by default, CHECK-limited
+  to the three values) is the only column the panel can write.
+- **Authorities** (on each report; open by default for `child_safety`,
+  `terrorism` and `violence`): where to call or report for a danger to life
+  (000, Police Assistance 131 444, police abroad, NCMEC) and where to refer
+  the report (by reason: NCMEC CyberTipline and ACCCE for child safety; Tech
+  Against Terrorism and the National Security Hotline for terrorism; eSafety
+  and police for all), plus a summary to give them (message text and file
+  fingerprints only once the content was opened). The admin reports outside
+  the panel, then records it: `POST /reports/{id}/referral` (CSRF)
+  `{kind: refer|danger, agency, reference? (≤100), note? (≤500, needed for
+  other)}` writes `report_referred` or `danger_to_life_reported` (target =
+  report id, detail = agency, reference, note and the reported account) and
+  nothing else. These audit entries are the lasting record of a referral
+  (the online safety standard's s 16 and s 39): the audit log isn't swept,
+  so they outlast the report.
+- **Account actions** (stage 3) act only on a report's reported account:
+  suspend, unsuspend, delete, and delete-and-ban (see *Bans*; its outcome
+  is logged as `account_ban_result`). `POST /reports/{id}/action/begin`
+  `{action, reason (1–500 chars), csrf}` → passkey options for the admin's
+  own passkeys (UV required), bound to that action, report and session;
+  `POST /reports/{id}/action/finish` (the assertion) checks the tap, writes
+  `account_suspended` / `account_unsuspended` / `account_deleted` (target =
+  account id, detail = account, report, passkey and reason), then asks
+  relayd over the socket; if relayd fails, `account_action_failed` follows.
+  No audit entry, no action. A failed tap counts toward the sign-in
+  lockout. The panel's database role still can't write `accounts`: relayd
+  does it, at `POST /accounts/{id}/suspend|unsuspend|delete` on the admin
+  socket (`204`, `404` no such account, `400` bad id). Delete is the same
+  path as `DELETE /v1/accounts/me`.
+- **Data.** relayadmin connects as the `relayadmin` Postgres role
+  (`deploy/relayadmin.sql`): `SELECT` on the views `admin_totals` (counts of
+  accounts, devices, queued envelopes, reports and open reports; oldest
+  queued time; database size), `admin_signups_by_day` (new accounts per day,
+  30 days), `admin_reports` (the queue: no text) and `admin_report_content`
+  (a report's details and messages; `admin_reports` also gives the reported
+  account's `suspended_at`); `SELECT (id, status)` and `UPDATE
+  (status)` on `reports`; plus its
+  own tables `admin_audit` (insert/select), `admin_passkeys` and
+  `admin_enroll_tokens`. relayd creates these at startup and never uses
+  them. Live numbers come from relayd's `-admin-socket`: `GET /status` →
+  `{version, startedAt, now, connections, attachmentBytes, attachmentCap,
+  phoneConfigured, phoneSentToday, phoneDailyCap, emailConfigured,
+  emailSentToday, emailDailyCap, turnConfigured, turnFailover, turnHealthy,
+  turnAgent?: {overloaded, reason, monthUsedGB, monthLimitGB, at}, history?:
+  {localFreeBytes, localMinFree, remoteConfigured, remoteHealthy}}`. Counts
+  and health only; the code-sent counts restart at zero with relayd.
+- **Flags** (`relayadmin serve`): `-addr` (loopback only), `-dsn`
+  (`$RELAYADMIN_DSN`), `-origin`, `-access-team`, `-access-aud`,
+  `-access-emails`, `-relayd-socket`. `-dev-no-access <email>` skips Access
+  for local testing and is refused unless `-origin` is `http://localhost:…`.
+  Unit file: `deploy/relayadmin.service`.

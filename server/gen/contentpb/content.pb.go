@@ -1128,7 +1128,11 @@ type ProfileUpdate struct {
 	ProfileKey []byte `protobuf:"bytes,8,opt,name=profile_key,json=profileKey,proto3" json:"profile_key,omitempty"`
 	// Set when the sender has no profile key for the recipient (after a restore
 	// from a backup without it, say): the recipient sends its profile back.
-	WantsProfile  bool `protobuf:"varint,9,opt,name=wants_profile,json=wantsProfile,proto3" json:"wants_profile,omitempty"`
+	WantsProfile bool `protobuf:"varint,9,opt,name=wants_profile,json=wantsProfile,proto3" json:"wants_profile,omitempty"`
+	// The sender's phone number (E.164) and email address, only when they've
+	// chosen to show each on their profile. Empty otherwise.
+	Phone         string `protobuf:"bytes,10,opt,name=phone,proto3" json:"phone,omitempty"`
+	Email         string `protobuf:"bytes,11,opt,name=email,proto3" json:"email,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1226,16 +1230,33 @@ func (x *ProfileUpdate) GetWantsProfile() bool {
 	return false
 }
 
+func (x *ProfileUpdate) GetPhone() string {
+	if x != nil {
+		return x.Phone
+	}
+	return ""
+}
+
+func (x *ProfileUpdate) GetEmail() string {
+	if x != nil {
+		return x.Email
+	}
+	return ""
+}
+
 // The plaintext of a profile stored on the relay (PUT /v1/profiles/{id}).
 // From the profile key K (HKDF-SHA256, no salt, 32 bytes each):
 //
-//	id    = HKDF(K, "relay-profile-v1-id")     (the path, base64url)
-//	write = HKDF(K, "relay-profile-v1-write")  (header Relay-Profile-Write)
-//	enc   = HKDF(K, "relay-profile-v1-enc")
+//	id    = HKDF(K, "relay-profile-v2-id")     (the path, base64url)
+//	enc   = HKDF(K, "relay-profile-v2-enc")
 //
+// The write secret (header Relay-Profile-Write) is random, made with K, and
+// kept on the owner's devices only: contacts can read but not write.
 // Stored as nonce(12) ‖ AES-256-GCM(enc, ad = id, plaintext) ‖ tag(16), where
-// plaintext = u32 big-endian length ‖ this message ‖ zero padding, so the blob
-// is exactly 65536 bytes.
+// plaintext = u32 big-endian length ‖ this message ‖ signature(64) ‖ zero
+// padding, so the blob is exactly 65536 bytes. The signature is the account
+// identity key's XEdDSA signature over "relay-profile-v2|" ‖ id ‖ this
+// message; readers drop a profile it doesn't verify for.
 type EncryptedProfile struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DisplayName   string                 `protobuf:"bytes,1,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
@@ -1244,6 +1265,8 @@ type EncryptedProfile struct {
 	Bio           string                 `protobuf:"bytes,4,opt,name=bio,proto3" json:"bio,omitempty"`
 	Links         []*ProfileLink         `protobuf:"bytes,5,rep,name=links,proto3" json:"links,omitempty"`
 	Status        string                 `protobuf:"bytes,6,opt,name=status,proto3" json:"status,omitempty"`
+	Phone         string                 `protobuf:"bytes,7,opt,name=phone,proto3" json:"phone,omitempty"` // only when shown on the profile
+	Email         string                 `protobuf:"bytes,8,opt,name=email,proto3" json:"email,omitempty"` // only when shown on the profile
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1316,6 +1339,20 @@ func (x *EncryptedProfile) GetLinks() []*ProfileLink {
 func (x *EncryptedProfile) GetStatus() string {
 	if x != nil {
 		return x.Status
+	}
+	return ""
+}
+
+func (x *EncryptedProfile) GetPhone() string {
+	if x != nil {
+		return x.Phone
+	}
+	return ""
+}
+
+func (x *EncryptedProfile) GetEmail() string {
+	if x != nil {
+		return x.Email
 	}
 	return ""
 }
@@ -2258,7 +2295,7 @@ const file_content_proto_rawDesc = "" +
 	"\x04size\x18\x05 \x01(\x04R\x04size\x12\x1a\n" +
 	"\bfilename\x18\x06 \x01(\tR\bfilename\x12\x14\n" +
 	"\x05width\x18\a \x01(\rR\x05width\x12\x16\n" +
-	"\x06height\x18\b \x01(\rR\x06height\"\xcb\x02\n" +
+	"\x06height\x18\b \x01(\rR\x06height\"\xf7\x02\n" +
 	"\rProfileUpdate\x12!\n" +
 	"\fdisplay_name\x18\x01 \x01(\tR\vdisplayName\x128\n" +
 	"\x06avatar\x18\x02 \x01(\v2 .relay.content.AttachmentPointerR\x06avatar\x12\x1c\n" +
@@ -2270,7 +2307,10 @@ const file_content_proto_rawDesc = "" +
 	"access_key\x18\a \x01(\fR\taccessKey\x12\x1f\n" +
 	"\vprofile_key\x18\b \x01(\fR\n" +
 	"profileKey\x12#\n" +
-	"\rwants_profile\x18\t \x01(\bR\fwantsProfile\"\xd0\x01\n" +
+	"\rwants_profile\x18\t \x01(\bR\fwantsProfile\x12\x14\n" +
+	"\x05phone\x18\n" +
+	" \x01(\tR\x05phone\x12\x14\n" +
+	"\x05email\x18\v \x01(\tR\x05email\"\xfc\x01\n" +
 	"\x10EncryptedProfile\x12!\n" +
 	"\fdisplay_name\x18\x01 \x01(\tR\vdisplayName\x12\x1f\n" +
 	"\vavatar_jpeg\x18\x02 \x01(\fR\n" +
@@ -2278,7 +2318,9 @@ const file_content_proto_rawDesc = "" +
 	"\ttimestamp\x18\x03 \x01(\x03R\ttimestamp\x12\x10\n" +
 	"\x03bio\x18\x04 \x01(\tR\x03bio\x120\n" +
 	"\x05links\x18\x05 \x03(\v2\x1a.relay.content.ProfileLinkR\x05links\x12\x16\n" +
-	"\x06status\x18\x06 \x01(\tR\x06status\"5\n" +
+	"\x06status\x18\x06 \x01(\tR\x06status\x12\x14\n" +
+	"\x05phone\x18\a \x01(\tR\x05phone\x12\x14\n" +
+	"\x05email\x18\b \x01(\tR\x05email\"5\n" +
 	"\vProfileLink\x12\x14\n" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\"^\n" +

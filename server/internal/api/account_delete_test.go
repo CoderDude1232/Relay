@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/relayapp/relay-server/internal/oprf"
+	"github.com/relayapp/relay-server/internal/store"
 )
 
 func uniqueUsername(prefix string) string {
@@ -228,4 +229,139 @@ func TestReports(t *testing.T) {
 		post(bob, map[string]any{"reportedAccount": carol.accountID, "reason": "spam"}, http.StatusNoContent)
 	}
 	post(bob, map[string]any{"reportedAccount": carol.accountID, "reason": "spam"}, http.StatusTooManyRequests)
+}
+
+// An anonymous report is stored without its reporter, and the new reasons
+// from the app's safety cards are accepted.
+func TestAnonymousReport(t *testing.T) {
+	env := newTestEnv(t)
+	dana := env.registerAs(uniqueUsername("anon-dana"), "password-dana")
+	eve := env.registerAs(uniqueUsername("anon-eve"), "password-eve")
+	env.doJSON("POST", "/v1/reports", dana.authUser(), dana.password, map[string]any{
+		"reportedAccount": eve.accountID, "reason": "child_safety", "anonymous": true,
+		"messages": []string{"forwarded"},
+	}, http.StatusNoContent, nil)
+	env.doJSON("POST", "/v1/reports", dana.authUser(), dana.password, map[string]any{
+		"reportedAccount": eve.accountID, "reason": "violence",
+	}, http.StatusNoContent, nil)
+	reports, err := env.api.store.ReportsAgainst(eve.accountID)
+	if err != nil || len(reports) != 2 {
+		t.Fatalf("reports = %+v, %v", reports, err)
+	}
+	if reports[0].ReporterAccount != "" || reports[0].Reason != "child_safety" {
+		t.Fatalf("anonymous report kept its reporter: %+v", reports[0])
+	}
+	if reports[1].ReporterAccount != dana.accountID {
+		t.Fatalf("named report lost its reporter: %+v", reports[1])
+	}
+	// Deleting the reporter's account leaves the anonymous one: nothing links it.
+	env.doJSON("DELETE", "/v1/accounts/me", dana.authUser(), dana.password, nil, http.StatusNoContent, nil)
+	if reports, _ := env.api.store.ReportsAgainst(eve.accountID); len(reports) != 1 || reports[0].ReporterAccount != "" {
+		t.Fatalf("after the reporter left: %+v", reports)
+	}
+}
+
+func TestReportAttachments(t *testing.T) {
+	env := newTestEnv(t)
+	fay := env.registerAs(uniqueUsername("att-fay"), "password-fay")
+	gus := env.registerAs(uniqueUsername("att-gus"), "password-gus")
+	sum := strings.Repeat("ab", 32)
+	one := 1
+	// A spam report keeps a copy of the photo.
+	env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
+		"reportedAccount": gus.accountID, "reason": "spam", "messages": []string{"look", "(photo)"},
+		"attachments": []map[string]any{{"message": one, "contentType": "image/jpeg", "size": 3, "sha256": sum, "data": []byte{1, 2, 3}}},
+	}, http.StatusNoContent, nil)
+	// A child-safety report may describe attachments but never carry one.
+	env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
+		"reportedAccount": gus.accountID, "reason": "child_safety", "messages": []string{"(photo)"},
+		"attachments": []map[string]any{{"message": 0, "contentType": "image/jpeg", "size": 3, "sha256": sum, "data": []byte{1, 2, 3}}},
+	}, http.StatusBadRequest, nil)
+	env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
+		"reportedAccount": gus.accountID, "reason": "child_safety", "messages": []string{"(photo)"},
+		"attachments": []map[string]any{{"message": 0, "contentType": "image/jpeg", "size": 3000, "sha256": sum}},
+	}, http.StatusNoContent, nil)
+	// Nor may a terrorism report, which goes against another account so the
+	// counts below stay as they are.
+	hal := env.registerAs(uniqueUsername("att-hal"), "password-hal")
+	env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
+		"reportedAccount": hal.accountID, "reason": "terrorism", "messages": []string{"(video)"},
+		"attachments": []map[string]any{{"message": 0, "contentType": "video/mp4", "size": 3, "sha256": sum, "data": []byte{1, 2, 3}}},
+	}, http.StatusBadRequest, nil)
+	env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
+		"reportedAccount": hal.accountID, "reason": "terrorism", "messages": []string{"(video)"},
+		"attachments": []map[string]any{{"message": 0, "contentType": "video/mp4", "size": 3000, "sha256": sum}},
+	}, http.StatusNoContent, nil)
+	// With MD5 and a photo's PDQ hash, for the known-fingerprints list.
+	env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
+		"reportedAccount": hal.accountID, "reason": "terrorism", "messages": []string{"(photo)"},
+		"attachments": []map[string]any{{"message": 0, "contentType": "image/jpeg", "size": 3000, "sha256": sum,
+			"md5": "0123456789abcdef0123456789abcdef", "pdq": sum, "pdqCrops": []string{strings.Repeat("1", 64), strings.Repeat("2", 64)}}},
+	}, http.StatusNoContent, nil)
+	// Malformed ones are refused.
+	for _, bad := range []map[string]any{
+		{"message": 5, "contentType": "image/jpeg", "size": 1},
+		{"contentType": "not a type", "size": 1},
+		{"contentType": "image/jpeg", "size": 1, "sha256": "xyz"},
+		{"contentType": "image/jpeg", "size": 1, "md5": sum},
+		{"contentType": "image/jpeg", "size": 1, "pdq": "0123456789abcdef0123456789abcdef"},
+		{"contentType": "image/jpeg", "size": 1, "pdqCrops": []string{sum}}, // crops without the photo's hash
+		{"contentType": "image/jpeg", "size": 1, "pdq": sum, "pdqCrops": []string{"XYZ"}},
+		{"contentType": "image/jpeg", "size": 1, "pdq": sum, "pdqCrops": []string{sum, sum, sum, sum, sum, sum, sum, sum, sum}},
+	} {
+		env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
+			"reportedAccount": gus.accountID, "reason": "spam", "messages": []string{"x"},
+			"attachments": []map[string]any{bad},
+		}, http.StatusBadRequest, nil)
+	}
+	reports, err := env.api.store.ReportsAgainst(gus.accountID)
+	if err != nil || len(reports) != 2 {
+		t.Fatalf("reports = %+v, %v", reports, err)
+	}
+	kept, err := env.api.store.ReportAttachments(reports[0].ID)
+	if err != nil || len(kept) != 1 || kept[0].MessageIndex != 1 || string(kept[0].Data) != "\x01\x02\x03" || kept[0].SHA256 != sum {
+		t.Fatalf("spam attachments = %+v, %v", kept, err)
+	}
+	described, err := env.api.store.ReportAttachments(reports[1].ID)
+	if err != nil || len(described) != 1 || described[0].Data != nil || described[0].Size != 3000 {
+		t.Fatalf("child-safety attachments = %+v, %v", described, err)
+	}
+	againstHal, err := env.api.store.ReportsAgainst(hal.accountID)
+	if err != nil || len(againstHal) != 2 {
+		t.Fatalf("reports against hal = %+v, %v", againstHal, err)
+	}
+	var withHashes []store.ReportAttachment
+	for _, r := range againstHal {
+		if a, _ := env.api.store.ReportAttachments(r.ID); len(a) == 1 && a[0].PDQ != "" {
+			withHashes = a
+		}
+	}
+	if len(withHashes) != 1 || withHashes[0].PDQ != sum || withHashes[0].MD5 != "0123456789abcdef0123456789abcdef" ||
+		withHashes[0].PDQCrops != strings.Repeat("1", 64)+" "+strings.Repeat("2", 64) {
+		t.Fatalf("fingerprints not stored: %+v", withHashes)
+	}
+}
+
+func TestRestrictionRule(t *testing.T) {
+	env := newTestEnv(t)
+	hal := env.registerAs(uniqueUsername("rule-hal"), "password-hal")
+	if err := env.api.store.SetAccountSuspended(hal.accountID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.api.store.SetRestrictionRule(hal.accountID, "spam"); err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]string
+	env.doJSON("GET", "/v1/devices", hal.authUser(), hal.password, nil, http.StatusForbidden, &body)
+	if body["error"] != "account suspended" || body["rule"] != "spam" {
+		t.Fatalf("refusal = %v", body)
+	}
+	// Lifting the suspension forgets the rule.
+	if err := env.api.store.SetAccountSuspended(hal.accountID, 0); err != nil {
+		t.Fatal(err)
+	}
+	dev, err := env.api.store.DeviceByID(hal.accountID, 1)
+	if err != nil || dev.Suspended || dev.RestrictionRule != "" {
+		t.Fatalf("after unsuspending: %+v, %v", dev, err)
+	}
 }

@@ -352,6 +352,9 @@ struct DisplayNameTests {
         #expect(DisplayNames.resolve(account: "acct", username: "alice", in: store) == "alice")
         try store.database.run("INSERT INTO profiles (account_id, display_name) VALUES ('acct', 'Alice Smith')")
         #expect(DisplayNames.resolve(account: "acct", username: "alice", in: store) == "Alice Smith")
+        let link = Data(#"{"contactId":"contact","name":"Alice in Contacts","phones":[]}"#.utf8)
+        try store.database.run("INSERT INTO kv (key, value) VALUES ('contact-link:acct', ?)", [.blob(link)])
+        #expect(DisplayNames.resolve(account: "acct", username: "alice", in: store) == "Alice in Contacts")
         // The app stores nicknames as UTF-8 blobs.
         try store.database.run("INSERT INTO kv (key, value) VALUES ('nick:acct', ?)", [.blob(Data("Ally".utf8))])
         #expect(DisplayNames.resolve(account: "acct", username: "alice", in: store) == "Ally")
@@ -377,6 +380,10 @@ struct DisplayNameTests {
         try store.database.run(
             "INSERT INTO conversations (id, peer_account, peer_username, created_at) VALUES ('c1', 'acct', 'alice', 0)")
         try store.database.run("INSERT INTO profiles (account_id, display_name) VALUES ('acct', 'Alice Smith')")
+        let link = Data(#"{"contactId":"contact","name":"Alice in Contacts","phones":[]}"#.utf8)
+        try store.database.run("INSERT INTO kv (key, value) VALUES ('contact-link:acct', ?)", [.blob(link)])
+        let linkedContext = context(chats: ["c1": try #require(IncomingContext.conversationFacts("c1", in: store))])
+        #expect(IncomingPolicy.decide(message("hi", from: "acct"), context: linkedContext).alert?.title == "Alice in Contacts")
         try store.database.run("INSERT INTO kv (key, value) VALUES ('nick:acct', ?)", [.blob(Data("Ally".utf8))])
         let ctx = context(chats: ["c1": try #require(IncomingContext.conversationFacts("c1", in: store))])
         let decision = IncomingPolicy.decide(message("hi", from: "acct"), context: ctx)

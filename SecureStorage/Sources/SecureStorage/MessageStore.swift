@@ -108,6 +108,9 @@ public struct StoredGroup: Sendable, Equatable {
 public enum MessageStatus: String, Sendable {
     case sending, sent, delivered, read, failed
     case received
+    /// Held on this device: the recipient has no device signed in, so there's
+    /// no key to encrypt for yet. Sent when one signs in.
+    case waiting
 }
 
 /// Snapshot of the quoted message, so a reply renders without a lookup and
@@ -175,9 +178,15 @@ public struct StoredProfile: Sendable, Equatable {
     public let bio: String?
     /// JSON array of {label,url}; the app encodes and decodes it.
     public let linksJSON: String?
+    /// Shown on their profile by choice; nil otherwise.
+    public let phone: String?
+    public let email: String?
 
     public init(displayName: String?, avatarId: String?, avatarData: Data?, revision: Int64,
-                status: String? = nil, bio: String? = nil, linksJSON: String? = nil) {
+                status: String? = nil, bio: String? = nil, linksJSON: String? = nil,
+                phone: String? = nil, email: String? = nil) {
+        self.phone = phone
+        self.email = email
         self.displayName = displayName
         self.avatarId = avatarId
         self.avatarData = avatarData
@@ -354,6 +363,32 @@ public final class MessageStore: @unchecked Sendable {
             ]
         )
         return id
+    }
+
+    /// Moves a 1:1 chat from one peer id to another, its messages included
+    /// (those from the old id become the new one's). If the new peer already
+    /// has a chat, the old chat's messages join it. Returns the chat's id, or
+    /// nil if there was nothing to move.
+    @discardableResult
+    public func rekeyConversation(fromPeer old: String, toPeer new: String) throws -> String? {
+        guard let oldId = try db.query(
+            "SELECT id FROM conversations WHERE peer_account = ? AND group_id IS NULL", [.text(old)]
+        ).first?.first?.string else { return nil }
+        let existing = try db.query(
+            "SELECT id FROM conversations WHERE peer_account = ? AND group_id IS NULL", [.text(new)]
+        ).first?.first?.string
+        try db.transaction {
+            try db.run("UPDATE messages SET sender_account = ? WHERE conversation_id = ? AND sender_account = ?",
+                       [.text(new), .text(oldId), .text(old)])
+            if let existing {
+                try db.run("UPDATE messages SET conversation_id = ? WHERE conversation_id = ?", [.text(existing), .text(oldId)])
+                try db.run("DELETE FROM reactions WHERE conversation_id = ?", [.text(oldId)])
+                try db.run("DELETE FROM conversations WHERE id = ?", [.text(oldId)])
+            } else {
+                try db.run("UPDATE conversations SET peer_account = ?, accepted = 1 WHERE id = ?", [.text(new), .text(oldId)])
+            }
+        }
+        return existing ?? oldId
     }
 
     public func setConversationAccepted(_ conversationId: String, accepted: Bool) throws {
@@ -1143,7 +1178,7 @@ public final class MessageStore: @unchecked Sendable {
     /// A peer's profile, with the decrypted avatar.
     public func peerProfile(account: String) throws -> StoredProfile? {
         let rows = try db.query(
-            "SELECT display_name, avatar_id, avatar_data, revision, status, bio, links FROM profiles WHERE account_id = ?",
+            "SELECT display_name, avatar_id, avatar_data, revision, status, bio, links, phone, email FROM profiles WHERE account_id = ?",
             [.text(account)]
         )
         guard let row = rows.first else { return nil }
@@ -1154,7 +1189,9 @@ public final class MessageStore: @unchecked Sendable {
             revision: row[3].int64 ?? 0,
             status: row[4].string,
             bio: row[5].string,
-            linksJSON: row[6].string
+            linksJSON: row[6].string,
+            phone: row[7].string,
+            email: row[8].string
         )
     }
 
@@ -1162,16 +1199,18 @@ public final class MessageStore: @unchecked Sendable {
     /// reuse first.
     public func upsertProfile(
         account: String, displayName: String?, avatarId: String?,
-        avatarData: Data?, revision: Int64, status: String?, bio: String?, linksJSON: String?
+        avatarData: Data?, revision: Int64, status: String?, bio: String?, linksJSON: String?,
+        phone: String? = nil, email: String? = nil
     ) throws {
         try db.run(
             """
-            INSERT INTO profiles (account_id, display_name, avatar_id, avatar_data, revision, status, bio, links)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO profiles (account_id, display_name, avatar_id, avatar_data, revision, status, bio, links, phone, email)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(account_id) DO UPDATE SET
                 display_name = excluded.display_name, avatar_id = excluded.avatar_id,
                 avatar_data = excluded.avatar_data, revision = excluded.revision,
-                status = excluded.status, bio = excluded.bio, links = excluded.links
+                status = excluded.status, bio = excluded.bio, links = excluded.links,
+                phone = excluded.phone, email = excluded.email
             WHERE excluded.revision >= profiles.revision
             """,
             [
@@ -1183,6 +1222,8 @@ public final class MessageStore: @unchecked Sendable {
                 status.map { SQLValue.text($0) } ?? .null,
                 bio.map { SQLValue.text($0) } ?? .null,
                 linksJSON.map { SQLValue.text($0) } ?? .null,
+                phone.map { SQLValue.text($0) } ?? .null,
+                email.map { SQLValue.text($0) } ?? .null,
             ]
         )
     }

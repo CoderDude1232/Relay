@@ -25,6 +25,10 @@ const (
 type AccountNotice struct {
 	Kind   string
 	TimeMs int64
+	// ReportRef is set for a report update (Kind is its status), with the
+	// reported username in Detail.
+	ReportRef string
+	Detail    string
 }
 
 // AddAccountNotice records a notice for every device of the account except
@@ -42,7 +46,7 @@ func (s *Store) AddAccountNotice(accountID string, exceptDeviceID uint32, kind s
 // first. Each is returned to exactly one caller.
 func (s *Store) TakeAccountNotices(accountID string, deviceID uint32) ([]AccountNotice, error) {
 	rows, err := s.db.Query(context.Background(),
-		`DELETE FROM account_notices WHERE account_id = $1 AND device_id = $2 RETURNING kind, created_at`,
+		`DELETE FROM account_notices WHERE account_id = $1 AND device_id = $2 RETURNING kind, created_at, report_ref, detail`,
 		accountID, int64(deviceID))
 	if err != nil {
 		return nil, err
@@ -51,7 +55,7 @@ func (s *Store) TakeAccountNotices(accountID string, deviceID uint32) ([]Account
 	var out []AccountNotice
 	for rows.Next() {
 		var n AccountNotice
-		if err := rows.Scan(&n.Kind, &n.TimeMs); err != nil {
+		if err := rows.Scan(&n.Kind, &n.TimeMs, &n.ReportRef, &n.Detail); err != nil {
 			return nil, err
 		}
 		out = append(out, n)
@@ -71,8 +75,8 @@ func (s *Store) TakeAccountNotices(accountID string, deviceID uint32) ([]Account
 // RestoreAccountNotice puts back a notice that couldn't be delivered.
 func (s *Store) RestoreAccountNotice(accountID string, deviceID uint32, n AccountNotice) error {
 	_, err := s.db.Exec(context.Background(),
-		`INSERT INTO account_notices (account_id, device_id, kind, created_at)
-		 SELECT $1, $2, $3, $4 WHERE EXISTS (SELECT 1 FROM devices WHERE account_id = $1 AND device_id = $2)`,
-		accountID, int64(deviceID), n.Kind, n.TimeMs)
+		`INSERT INTO account_notices (account_id, device_id, kind, created_at, report_ref, detail)
+		 SELECT $1, $2, $3, $4, $5, $6 WHERE EXISTS (SELECT 1 FROM devices WHERE account_id = $1 AND device_id = $2)`,
+		accountID, int64(deviceID), n.Kind, n.TimeMs, n.ReportRef, n.Detail)
 	return err
 }

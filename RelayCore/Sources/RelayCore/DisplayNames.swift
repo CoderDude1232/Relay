@@ -2,15 +2,16 @@
 //  DisplayNames.swift
 //  RelayCore
 //
-//  The name shown for an account: nickname, then profile display name, then
-//  username. The app (`MessagingService.displayName`) and the NSE both use it,
-//  so a chat reads the same in the app and on the lock screen.
+//  The name shown for an account: nickname, Contacts name, profile display
+//  name, then username. The app and notification service extension both use it.
 //
 
 import Foundation
 import SecureStorage
 
 public enum DisplayNames {
+    public static let contactLinkPrefix = "contact-link:"
+
     /// The user's nickname for `account` (kv `nick:<account>`, UTF-8).
     public static func nickname(forAccount account: String, in storage: SecureStore) -> String? {
         guard !account.isEmpty,
@@ -30,18 +31,35 @@ public enum DisplayNames {
         return name?.isEmpty == false ? name : nil
     }
 
-    /// Nickname, then profile name, then `username`. Never any part of the
-    /// account id.
+    /// Nickname, Contacts name, profile name, then `username`.
     public static func resolve(account: String, username: String?, in storage: SecureStore) -> String? {
         pick(nickname: nickname(forAccount: account, in: storage),
+             linkedContactName: linkedContactName(forAccount: account, in: storage),
              profileName: profileName(forAccount: account, in: storage),
              username: username)
     }
 
     /// The order itself.
-    public static func pick(nickname: String?, profileName: String?, username: String?) -> String? {
+    public static func pick(nickname: String?, linkedContactName: String? = nil,
+                            profileName: String?, username: String?) -> String? {
         if let nickname, !nickname.isEmpty { return nickname }
+        if let linkedContactName, !linkedContactName.isEmpty { return linkedContactName }
         if let profileName, !profileName.isEmpty { return profileName }
         return username
+    }
+
+    private static func linkedContactName(forAccount account: String, in storage: SecureStore) -> String? {
+        guard !account.isEmpty,
+              let data = (try? storage.database.query(
+                  "SELECT value FROM kv WHERE key = ?", [.text(contactLinkPrefix + account)]
+              ).first?.first?.data) ?? nil
+        else { return nil }
+        return (try? JSONDecoder().decode(LinkedContactName.self, from: data))?.name
+    }
+
+    /// The name in the app's existing ContactLink record. The other fields
+    /// aren't used to decide how to label a notification.
+    private struct LinkedContactName: Decodable {
+        let name: String
     }
 }

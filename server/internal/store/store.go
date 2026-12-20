@@ -431,6 +431,20 @@ CREATE TABLE IF NOT EXISTS group_invites (
 )`,
 		`CREATE INDEX IF NOT EXISTS idx_reports_reporter ON reports (reporter_account, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_reports_reported ON reports (reported_account, created_at)`,
+		// Attachments the reporter forwarded with a report: what each is and
+		// a SHA-256 of the original file, plus a copy (data) unless it was
+		// withheld (always, for child-safety reports). Deleted with the report.
+		`CREATE TABLE IF NOT EXISTS report_attachments (
+    report_id     TEXT NOT NULL REFERENCES reports (id) ON DELETE CASCADE,
+    idx           INT NOT NULL,
+    message_index INT NOT NULL,
+    content_type  TEXT NOT NULL,
+    size          BIGINT NOT NULL,
+    sha256        TEXT NOT NULL DEFAULT '',
+    filename      TEXT NOT NULL DEFAULT '',
+    data          BYTEA,
+    PRIMARY KEY (report_id, idx)
+)`,
 		// Monotonic per-account device-id counter, so a removed device's id is
 		// never reused (peers may still hold sessions keyed by it). 0 means
 		// unset; allocation takes the max of this and MAX(device_id).
@@ -502,6 +516,13 @@ CREATE TABLE IF NOT EXISTS group_invites (
     FOREIGN KEY (account_id, device_id) REFERENCES devices(account_id, device_id) ON DELETE CASCADE
 )`,
 		`CREATE INDEX IF NOT EXISTS idx_account_notices_device ON account_notices (account_id, device_id)`,
+		// Report updates ride the same queue (report_updates.go): the report's
+		// reference and the reported username; '' for account notices.
+		`ALTER TABLE account_notices ADD COLUMN IF NOT EXISTS report_ref TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE account_notices ADD COLUMN IF NOT EXISTS detail TEXT NOT NULL DEFAULT ''`,
+		// The last update sent to the reporter, for the panel.
+		`ALTER TABLE reports ADD COLUMN IF NOT EXISTS reporter_update TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE reports ADD COLUMN IF NOT EXISTS reporter_update_at BIGINT NOT NULL DEFAULT 0`,
 		// Chat-list blobs keep only the day they last changed.
 		`UPDATE account_storage SET updated_at = updated_at - (updated_at % 86400000) WHERE updated_at % 86400000 <> 0`,
 		// The legacy forward-QR link tokens went with their routes; device
@@ -553,6 +574,9 @@ CREATE TABLE IF NOT EXISTS group_invites (
 		// until a device first says, so each device's older local choice can
 		// still be adopted account-wide.
 		`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS history_backup_enabled BOOLEAN`,
+		// Suspended by an admin (relayadmin, over relayd's admin socket): unix
+		// ms, 0 = not suspended. While set, authenticated requests are refused.
+		`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS suspended_at BIGINT NOT NULL DEFAULT 0`,
 		// App Attest keys (store/twostep.go), not tied to any account.
 		`CREATE TABLE IF NOT EXISTS app_attest_keys (
     key_id     BYTEA PRIMARY KEY,
@@ -591,6 +615,17 @@ CREATE TABLE IF NOT EXISTS group_invites (
     PRIMARY KEY (account_id, device_id),
     FOREIGN KEY (account_id, device_id) REFERENCES devices (account_id, device_id) ON DELETE CASCADE
 )`,
+		// Post-quantum envelope keys (store/envelope_keys.go): one per
+		// device, gone with it.
+		`CREATE TABLE IF NOT EXISTS envelope_keys (
+    account_id TEXT    NOT NULL,
+    device_id  INTEGER NOT NULL,
+    key_id     BIGINT  NOT NULL,
+    public_key BYTEA   NOT NULL,
+    signature  BYTEA   NOT NULL,
+    PRIMARY KEY (account_id, device_id),
+    FOREIGN KEY (account_id, device_id) REFERENCES devices (account_id, device_id) ON DELETE CASCADE
+)`,
 		// Demo accounts (App Review) were made from the owner's email
 		// accounts; they keep no email, so nothing can show or use it.
 		`DELETE FROM directory WHERE kind = 1 AND account_id IN (SELECT id FROM accounts WHERE is_demo)`,
@@ -600,6 +635,12 @@ CREATE TABLE IF NOT EXISTS group_invites (
 		if err := s.migrationExec(ctx, stmt); err != nil {
 			return err
 		}
+	}
+	if err := s.migrateBans(ctx); err != nil {
+		return err
+	}
+	if err := s.migrateAdmin(ctx); err != nil {
+		return err
 	}
 	s.ensureUsernameCaseIndex(ctx)
 	return s.ensureMailboxIDs(ctx)
@@ -688,6 +729,18 @@ type Device struct {
 	AuthPublicKey  []byte
 	Name           string
 	CreatedAt      int64
+	// Suspended is set when an admin has suspended the account, BanPending
+	// when it's also being banned (filled by Authenticate and DeviceByID only).
+	Suspended  bool
+	BanPending bool
+	// DeviceBlocked: an admin blocked this device (its DeviceCheck bit is
+	// set); DeviceBlockPending: blocked, but not marked with Apple yet.
+	DeviceBlocked      bool
+	DeviceBlockPending bool
+	// RestrictionRule is the rule the suspended or banned account broke;
+	// BlockRule the one this blocked device's account broke ('' = not said).
+	RestrictionRule string
+	BlockRule       string
 }
 
 // CreateAccount registers a new account and its primary device (device 1).
@@ -778,11 +831,12 @@ type rowQuerier interface {
 }
 
 // usernameUnavailableTx reports whether username can't be taken by
-// exceptAccountID ("" for a new account): another account holds it, compared
+// exceptAccountID ("" for a new account): it's reserved or blocked (see
+// name_filter.go), another account holds it, compared
 // case-insensitively, or another account released it less than
 // UsernameReuseCooldown ago.
 func (s *Store) usernameUnavailableTx(ctx context.Context, q rowQuerier, username, exceptAccountID string) (bool, error) {
-	if ReservedUsername(username) {
+	if ReservedUsername(username) || BlockedUsername(username) {
 		return true, nil
 	}
 	var taken bool
@@ -1591,8 +1645,13 @@ func (s *Store) Authenticate(accountID string, deviceID uint32, password string)
 	var regID uint32
 	var mailboxID string
 	var authPublicKey []byte
-	err := s.db.QueryRow(ctx, `SELECT password_hash, registration_id, COALESCE(mailbox_id, ''), auth_public_key FROM devices WHERE account_id = $1 AND device_id = $2`,
-		accountID, deviceID).Scan(&hash, &regID, &mailboxID, &authPublicKey)
+	var suspendedAt, banPendingAt int64
+	var marked, blockPending bool
+	var restrictionRule, blockRule string
+	err := s.db.QueryRow(ctx, `SELECT d.password_hash, d.registration_id, COALESCE(d.mailbox_id, ''), d.auth_public_key, a.suspended_at, a.ban_pending_at,
+		d.device_check_marked, d.device_ban_pending, a.restriction_rule, d.block_rule
+		FROM devices d JOIN accounts a ON a.id = d.account_id WHERE d.account_id = $1 AND d.device_id = $2`,
+		accountID, deviceID).Scan(&hash, &regID, &mailboxID, &authPublicKey, &suspendedAt, &banPendingAt, &marked, &blockPending, &restrictionRule, &blockRule)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrAuthFailed
 	}
@@ -1602,7 +1661,10 @@ func (s *Store) Authenticate(accountID string, deviceID uint32, password string)
 	if bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil {
 		return nil, ErrAuthFailed
 	}
-	return &Device{AccountID: accountID, DeviceID: deviceID, MailboxID: mailboxID, RegistrationID: regID, AuthPublicKey: authPublicKey}, nil
+	return &Device{AccountID: accountID, DeviceID: deviceID, MailboxID: mailboxID, RegistrationID: regID, AuthPublicKey: authPublicKey,
+		Suspended: suspendedAt != 0, BanPending: banPendingAt != 0,
+		DeviceBlocked: marked || blockPending, DeviceBlockPending: blockPending && !marked,
+		RestrictionRule: restrictionRule, BlockRule: blockRule}, nil
 }
 
 // DeviceByID returns the device row without checking a password, for
@@ -1612,15 +1674,38 @@ func (s *Store) DeviceByID(accountID string, deviceID uint32) (*Device, error) {
 	var regID uint32
 	var mailboxID string
 	var authPublicKey []byte
-	err := s.db.QueryRow(ctx, `SELECT registration_id, COALESCE(mailbox_id, ''), auth_public_key FROM devices WHERE account_id = $1 AND device_id = $2`,
-		accountID, deviceID).Scan(&regID, &mailboxID, &authPublicKey)
+	var suspendedAt, banPendingAt int64
+	var marked, blockPending bool
+	var restrictionRule, blockRule string
+	err := s.db.QueryRow(ctx, `SELECT d.registration_id, COALESCE(d.mailbox_id, ''), d.auth_public_key, a.suspended_at, a.ban_pending_at,
+		d.device_check_marked, d.device_ban_pending, a.restriction_rule, d.block_rule
+		FROM devices d JOIN accounts a ON a.id = d.account_id WHERE d.account_id = $1 AND d.device_id = $2`,
+		accountID, deviceID).Scan(&regID, &mailboxID, &authPublicKey, &suspendedAt, &banPendingAt, &marked, &blockPending, &restrictionRule, &blockRule)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrAuthFailed
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &Device{AccountID: accountID, DeviceID: deviceID, MailboxID: mailboxID, RegistrationID: regID, AuthPublicKey: authPublicKey}, nil
+	return &Device{AccountID: accountID, DeviceID: deviceID, MailboxID: mailboxID, RegistrationID: regID, AuthPublicKey: authPublicKey,
+		Suspended: suspendedAt != 0, BanPending: banPendingAt != 0,
+		DeviceBlocked: marked || blockPending, DeviceBlockPending: blockPending && !marked,
+		RestrictionRule: restrictionRule, BlockRule: blockRule}, nil
+}
+
+// SetAccountSuspended suspends the account (at = unix ms) or lifts the
+// suspension (at = 0). ErrNotFound if there's no such account.
+func (s *Store) SetAccountSuspended(accountID string, at int64) error {
+	// Lifting it forgets the rule too.
+	tag, err := s.db.Exec(context.Background(), `UPDATE accounts SET suspended_at = $1::bigint,
+		restriction_rule = CASE WHEN $1::bigint = 0 THEN '' ELSE restriction_rule END WHERE id = $2`, at, accountID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) DeviceListVersion(accountID string) (int64, error) {
@@ -1899,17 +1984,68 @@ type Report struct {
 	CreatedAt       int64
 }
 
-// CreateReport stores an abuse report and returns its id.
-func (s *Store) CreateReport(reporter, reported, reason, details, messagesJSON string) (string, error) {
+// ReportAttachment is an attachment forwarded with a report. MessageIndex
+// points into the report's messages (-1 for none); Data is nil when only its
+// description was sent.
+type ReportAttachment struct {
+	MessageIndex int
+	ContentType  string
+	Size         int64
+	SHA256       string
+	MD5          string // lowercase hex, "" if not sent
+	PDQ          string // PDQ perceptual hash of a photo (64 hex), "" if none
+	PDQCrops     string // PDQ hashes of its centre crops, space-separated
+	Filename     string
+	Data         []byte
+}
+
+// CreateReport stores an abuse report, with any attachments, and returns its id.
+func (s *Store) CreateReport(reporter, reported, reason, details, messagesJSON string, attachments ...ReportAttachment) (string, error) {
 	id := newUUID()
 	if messagesJSON == "" {
 		messagesJSON = "[]"
 	}
-	_, err := s.db.Exec(context.Background(),
+	ctx := context.Background()
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx,
 		`INSERT INTO reports (id, reporter_account, reported_account, reason, details, messages, created_at)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		id, reporter, reported, reason, details, messagesJSON, time.Now().UnixMilli())
-	return id, err
+		id, reporter, reported, reason, details, messagesJSON, time.Now().UnixMilli()); err != nil {
+		return "", err
+	}
+	for i, a := range attachments {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO report_attachments (report_id, idx, message_index, content_type, size, sha256, filename, data, md5, pdq, pdq_crops)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+			id, i, a.MessageIndex, a.ContentType, a.Size, a.SHA256, a.Filename, a.Data, a.MD5, a.PDQ, a.PDQCrops); err != nil {
+			return "", err
+		}
+	}
+	return id, tx.Commit(ctx)
+}
+
+// ReportAttachments returns a report's attachments in order. For tests.
+func (s *Store) ReportAttachments(reportID string) ([]ReportAttachment, error) {
+	rows, err := s.db.Query(context.Background(),
+		`SELECT message_index, content_type, size, sha256, filename, data, md5, pdq, pdq_crops
+		 FROM report_attachments WHERE report_id = $1 ORDER BY idx`, reportID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ReportAttachment
+	for rows.Next() {
+		var a ReportAttachment
+		if err := rows.Scan(&a.MessageIndex, &a.ContentType, &a.Size, &a.SHA256, &a.Filename, &a.Data, &a.MD5, &a.PDQ, &a.PDQCrops); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // ReportsAgainst returns every report filed against an account, oldest first.
@@ -2672,7 +2808,7 @@ func (s *Store) Dequeue(envelopeID, accountID string, deviceID uint32) error {
 //   - message_queue: envelopes older than 14 days
 //   - encrypted_group_invites, provisioning_sessions: expired
 //   - contact_invites: expired or already used (single-use)
-//   - reports: older than 180 days
+//   - reports, device_appeals: older than 180 days
 //   - nuke_commands: older than an hour (delivered or stale; see nukeRetentionMillis)
 //   - released_usernames: once the 7-day reuse cooldown has ended
 //   - supporter_issuance, supporter_spent: once the transaction or period ends
@@ -2690,6 +2826,7 @@ func (s *Store) PurgeExpired() error {
 		{`DELETE FROM provisioning_sessions WHERE expires_at < $1`, now},
 		{`DELETE FROM contact_invites WHERE expires_at < $1 OR used_at <> 0`, now},
 		{`DELETE FROM reports WHERE created_at < $1`, now - reportTTLMillis},
+		{`DELETE FROM device_appeals WHERE created_at < $1`, now - reportTTLMillis},
 		{`DELETE FROM nuke_commands WHERE created_at < $1`, now - nukeRetentionMillis},
 		{`DELETE FROM released_usernames WHERE released_at < $1`, now - UsernameReuseCooldown.Milliseconds()},
 		{`DELETE FROM supporter_issuance WHERE expires_at < $1`, now},

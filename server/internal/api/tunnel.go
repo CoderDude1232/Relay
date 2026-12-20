@@ -42,6 +42,7 @@ var tunnelRequestHeaders = map[string]bool{
 	"relay-access-key":       true,
 	"relay-profile-write":    true,
 	"relay-token":            true,
+	"relay-device-check":     true,
 	"x-relay-timestamp":      true,
 	"x-relay-nonce":          true,
 	"x-relay-content-sha256": true,

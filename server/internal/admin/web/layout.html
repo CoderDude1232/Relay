@@ -1,0 +1,39 @@
+{{define "head"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>{{.}} · Relay admin</title>
+<link rel="stylesheet" href="/static/admin.css">
+{{end}}
+{{define "topbar"}}<header class="topbar">
+  <div class="brand"><span class="mark" aria-hidden="true"></span>Relay admin</div>
+  <nav aria-label="Sections">
+    <a href="/"{{if eq .Page "health"}} aria-current="page"{{end}}>Health</a>
+    <a href="/reports"{{if eq .Page "reports"}} aria-current="page"{{end}}>Reports{{if .OpenReports}} <span class="badge">{{.OpenReports}}</span>{{end}}</a>
+    <a href="/fingerprints"{{if eq .Page "fingerprints"}} aria-current="page"{{end}}>Fingerprints</a>
+    <a href="/mail"{{if eq .Page "mail"}} aria-current="page"{{end}}>Mail{{if .OpenMail}} <span class="badge">{{.OpenMail}}</span>{{end}}</a>
+    <a href="/appeals"{{if eq .Page "appeals"}} aria-current="page"{{end}}>Appeals{{if .OpenAppeals}} <span class="badge">{{.OpenAppeals}}</span>{{end}}</a>
+  </nav>
+  <form method="post" action="/logout" class="who">
+    <span class="muted small">{{.Email}} · {{.Passkey}}</span>
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit" class="ghost small">Sign out</button>
+  </form>
+</header>{{end}}
+{{define "action-dialog"}}<dialog id="action-dialog" data-csrf="{{.}}" aria-labelledby="action-title">
+  <form method="dialog" class="dialog-body">
+    <h2 id="action-title"></h2>
+    <p id="action-text" class="muted"></p>
+    <label for="action-reason">Reason <span class="muted">(goes in the audit log)</span></label>
+    <textarea id="action-reason" rows="3" maxlength="500" required></textarea>
+    <p id="action-message" class="message" role="status"></p>
+    <div class="dialog-buttons">
+      <button type="button" class="ghost" id="action-cancel">Cancel</button>
+      <button type="submit" id="action-confirm">Confirm with passkey</button>
+    </div>
+  </form>
+</dialog>{{end}}
+{{define "pill"}}{{if eq . "open"}}<span class="pill warn">Open</span>{{else if eq . "reviewed"}}<span class="pill good">Reviewed</span>{{else if eq . "dismissed"}}<span class="pill">Dismissed</span>{{else if eq . "approved"}}<span class="pill good">Approved</span>{{else if eq . "redeemed"}}<span class="pill good">Unblocked</span>{{else if eq . "declined"}}<span class="pill bad">Declined</span>{{else}}<span class="pill">{{.}}</span>{{end}}{{end}}
+{{define "mailpill"}}{{if eq . "open"}}<span class="pill warn">Open</span>{{else if eq . "done"}}<span class="pill good">Done</span>{{else if eq . "spam"}}<span class="pill">Spam</span>{{else}}<span class="pill">{{.}}</span>{{end}}{{end}}

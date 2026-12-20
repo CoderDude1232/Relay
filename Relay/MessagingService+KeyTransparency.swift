@@ -42,7 +42,7 @@ extension MessagingService {
     /// checked again before it counts.
     @discardableResult
     func refreshTransparency(peer: String) async -> TransparencyStatus {
-        guard peer != credentials.accountId, peer != Self.relayOfficialAccount,
+        guard peer != credentials.accountId, peer != Self.relayLocalAccount,
               let key = currentIdentityKey(of: peer)
         else { return .unavailable }
         var status = await lookUp(peer: peer, key: key)
@@ -93,7 +93,7 @@ extension MessagingService {
     /// the directory still contradicts it after the publishing delay. Confirmed
     /// and unreachable (offline) both pass; offline is trust on first use.
     func confirmFirstContactKey(peer: String) async -> Bool {
-        guard peer != credentials.accountId, peer != Self.relayOfficialAccount,
+        guard peer != credentials.accountId, peer != Self.relayLocalAccount,
               let key = currentIdentityKey(of: peer)
         else { return true }
         var status = await lookUp(peer: peer, key: key)

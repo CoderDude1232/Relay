@@ -88,6 +88,11 @@ struct SettingsView: View {
                         }
                         .tint(.primary)
                     }
+                    NavigationLink {
+                        ProfileView(service: service, account: service.credentials.accountId)
+                    } label: {
+                        SettingsNavRow(systemName: "eye.fill", color: .indigo, title: "See How Others See You")
+                    }
                 }
 
                 // MARK: Categories
@@ -158,6 +163,19 @@ struct SettingsView: View {
                     }
                     .tint(.primary)
                     .sheet(isPresented: $showingSupporter) { SupporterView() }
+                    }
+                    if service.relayTeamChat {
+                        Button {
+                            let id = service.ensureRelayAccount()
+                            if !id.isEmpty { model.pendingNotificationConversationId = id }
+                        } label: {
+                            HStack(spacing: 14) {
+                                SettingsIcon(systemName: "checkmark.seal.fill", color: .blue)
+                                Text("Contact Relay Team").foregroundStyle(.primary)
+                            }
+                        }
+                        .tint(.primary)
+                        .accessibilityHint("Opens your end-to-end encrypted chat with the Relay team.")
                     }
                     Link(destination: LegalLinks.feedbackMail) {
                         SettingsExternalRow(systemName: "envelope.fill", color: .blue, title: "Send Feedback")
@@ -642,6 +660,7 @@ private struct ChatsSettingsView: View {
     @State private var privateCallMode = CallManager.isPrivateCallModeEnabled
     @State private var showDirectCallsWarning = false
     @AppStorage(CallManager.callsInRecentsKey) private var callsInRecents = false
+    @AppStorage(CallManager.showContactsInCallsKey) private var showContactsInCalls = true
     @AppStorage(InChatSounds.enabledKey) private var inChatSounds = true
     @AppStorage(MessagingService.undoSendKey) private var undoSend = false
     @State private var importingWhatsApp = false
@@ -695,6 +714,8 @@ private struct ChatsSettingsView: View {
                                           showDirectCallsWarning = true
                                       }
                                   }))
+                SettingsToggleRow(systemName: "person.crop.circle.fill", color: .green, title: "Show Contacts in Calls",
+                                  isOn: $showContactsInCalls)
                 SettingsToggleRow(systemName: "clock.arrow.circlepath", color: .green, title: "Show Calls in Recents",
                                   isOn: $callsInRecents)
             } header: {
@@ -707,6 +728,7 @@ private struct ChatsSettingsView: View {
                         Text("Off: the people you call can see your IP address, which can show roughly where you are.")
                             .foregroundStyle(.red)
                     }
+                    Text("Show Contacts in Calls shows the person's contact card when you call someone saved in your Contacts, and lists those calls in the Phone app so you can call back from there. iCloud can sync that call history to your other Apple devices.")
                     Text("Show Calls in Recents lists Relay calls in the Phone app, which can sync them to your other Apple devices through iCloud.")
                 }
             }
@@ -947,6 +969,7 @@ struct PrivacySettingsView: View {
     @AppStorage(PrivacyPreferences.spotlightIndexingKey) private var spotlightIndexing = false
     @AppStorage(PrivacyPreferences.shareSuggestionsKey) private var shareSuggestions = false
     @AppStorage(ScamCheck.enabledKey) private var scamWarnings = true
+    @AppStorage(SafetyCheck.enabledKey) private var safetyNotices = true
     @State private var methods: SignInMethods?
     @State private var emailDiscoverable = UserDefaults.standard.bool(forKey: MessagingService.emailDiscoverableKey)
     @State private var phoneDiscoverable: Bool?
@@ -1022,6 +1045,9 @@ struct PrivacySettingsView: View {
                 SettingsToggleRow(systemName: "exclamationmark.shield", color: .red, title: "Scam Warnings",
                                   info: "Relay checks incoming messages with links, money or code requests on your iPhone (with Apple Intelligence where available) and warns you if one looks like a scam. Nothing is sent anywhere, and nobody is reported unless you choose to.",
                                   isOn: $scamWarnings)
+                SettingsToggleRow(systemName: "heart.text.square", color: .teal, title: "Safety Notices",
+                                  info: "When a message mentions self-harm, the abuse of a child, pressure for intimate images or a threat, Relay offers help or a way to report under it. It reads only the text, never images, on your iPhone. Nothing is sent anywhere, and nobody is reported unless you choose to.",
+                                  isOn: $safetyNotices)
                 SettingsToggleRow(systemName: "link", color: .teal, title: "Generate Link Previews",
                                   info: "Shows a preview of links you type. To make it, your iPhone visits the website (or YouTube for videos), which sees your IP address, even if you don't send the link. Relay never sees the link. Links you receive never load a preview, and previews are off while a proxy or backup connection is in use.",
                                   isOn: $linkPreviews)
@@ -1687,7 +1713,11 @@ private struct EditProfileSheet: View {
     let onDone: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppModel.self) private var model
     @State private var displayNameDraft: String
+    @State private var statusDraft: String
+    @State private var showPhone: Bool
+    @State private var showEmail: Bool
     @State private var bioDraft: String
     @State private var linkDrafts: [ProfileLink]
     @State private var avatarData: Data?
@@ -1703,10 +1733,20 @@ private struct EditProfileSheet: View {
         _displayNameDraft = State(initialValue: service.myDisplayName ?? "")
         _avatarData = State(initialValue: service.myAvatarData)
         _bioDraft = State(initialValue: UserDefaults.standard.string(forKey: "my.profile.bio") ?? "")
+        _statusDraft = State(initialValue: service.myStatus)
+        _showPhone = State(initialValue: service.showsPhoneOnProfile)
+        _showEmail = State(initialValue: service.showsEmailOnProfile)
         _linkDrafts = State(initialValue: service.myLinks)
     }
 
     private static let maxLinks = 5
+
+    private var accountPhone: String? {
+        UserDefaults.standard.string(forKey: MessagingService.phoneNumberKey).flatMap { ProfileText.phone($0) }
+    }
+    private var accountEmail: String? { model.accountEmail.flatMap { ProfileText.email($0) } }
+
+    private var displayNameReserved: Bool { service.isNameReservedForMe(displayNameDraft) }
 
     private var previewName: String {
         displayNameDraft.isEmpty ? (service.username ?? "?") : displayNameDraft
@@ -1754,10 +1794,23 @@ private struct EditProfileSheet: View {
                 } header: {
                     Text("Name")
                 } footer: {
-                    if ReservedNames.isReserved(displayNameDraft) {
+                    if displayNameReserved {
                         Text("That display name is reserved. Please choose another.")
                             .foregroundStyle(.orange)
                     }
+                }
+
+                Section {
+                    TextField("What's on your mind?", text: $statusDraft)
+                        .onChange(of: statusDraft) { _, new in
+                            if new.count > ProfileText.maxStatusLength {
+                                statusDraft = String(new.prefix(ProfileText.maxStatusLength))
+                            }
+                        }
+                } header: {
+                    Text("Status")
+                } footer: {
+                    Text("A short line under your name. End-to-end encrypted.")
                 }
 
                 Section {
@@ -1805,6 +1858,39 @@ private struct EditProfileSheet: View {
                     Text("Up to \(Self.maxLinks). Shown on your profile card. End-to-end encrypted.")
                 }
 
+                Section {
+                    Toggle(isOn: $showPhone) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Show Phone Number")
+                            Text(accountPhone.map { PhoneNumbers.display($0) } ?? "No phone number on this account")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(accountPhone == nil)
+                    Toggle(isOn: $showEmail) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Show Email")
+                            Text(accountEmail ?? "No email on this account")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(accountEmail == nil)
+                } header: {
+                    Text("Contact Info")
+                } footer: {
+                    Text("Off unless you turn them on. When on, everyone you chat with, including people in your groups, sees it on your profile. End-to-end encrypted.")
+                }
+
+                Section {
+                    NavigationLink {
+                        ProfileView(service: service, account: service.credentials.accountId)
+                    } label: {
+                        Label("See How Others See You", systemImage: "eye")
+                    }
+                } footer: {
+                    Text("Shows your profile as it is now. Save first to include changes.")
+                }
+
                 if avatarData != nil {
                     Section {
                         Button("Remove Photo", role: .destructive) { setAvatar(nil) }
@@ -1820,7 +1906,7 @@ private struct EditProfileSheet: View {
                         ProgressView()
                     } else {
                         Button("Save") { saveAndDismiss() }.bold()
-                            .disabled(ReservedNames.isReserved(displayNameDraft))
+                            .disabled(displayNameReserved)
                     }
                 }
             }
@@ -1849,7 +1935,10 @@ private struct EditProfileSheet: View {
         }
         // Sent to peers over the E2EE profile channel; the revision only bumps if
         // something changed.
-        service.setMyProfileText(status: "", bio: bioDraft, links: linkDrafts)
+        service.setMyProfileText(status: ProfileText.status(statusDraft), bio: bioDraft, links: linkDrafts)
+        service.setProfileContactVisibility(showPhone: showPhone && accountPhone != nil,
+                                            showEmail: showEmail && accountEmail != nil,
+                                            email: showEmail ? accountEmail : nil)
         onDone()
         dismiss()
     }

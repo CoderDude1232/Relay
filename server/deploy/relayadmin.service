@@ -1,0 +1,46 @@
+# /etc/systemd/system/relayadmin.service
+# Needs: a relayadmin system user in the relayadmin group, relayd started with
+# -admin-socket /run/relay/admin.sock -admin-socket-group relayadmin, and
+# relayadmin.sql applied. cloudflared forwards admin.relaymsg.app here.
+[Unit]
+Description=Relay admin panel
+After=network-online.target postgresql.service relayd.service
+Wants=network-online.target
+
+[Service]
+User=relayadmin
+Group=relayadmin
+Environment=RELAYADMIN_DSN=postgres:///relay?host=/var/run/postgresql
+EnvironmentFile=/etc/relay/relayadmin.env
+ExecStart=/usr/local/bin/relayadmin serve \
+    -addr 127.0.0.1:8090 \
+    -origin https://admin.relaymsg.app \
+    -access-team ${ACCESS_TEAM} \
+    -access-aud ${ACCESS_AUD} \
+    -access-emails ${ACCESS_EMAILS} \
+    -relayd-socket /run/relay/admin.sock
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -45,6 +45,12 @@ public enum RelayAPIError: Error, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
+        case .http(403, RelayDeviceCheck.accountSuspended):
+            return "This account has been suspended."
+        case .http(403, RelayDeviceCheck.deviceNotAllowed):
+            return "This iPhone can't be used with Relay."
+        case .http(403, "not allowed"):
+            return "That email, phone number or sign-in can't be used for a Relay account."
         case .http(let status, let message):
             return message.isEmpty ? "Server error (HTTP \(status))." : message
         case .rateLimited:
@@ -371,6 +377,30 @@ public struct RelayAPIClient: Sendable {
         public let token: String
         /// The verified email, or "" when there isn't one.
         public let email: String
+    }
+
+    // MARK: - Appeals from a blocked iPhone (server README "Bans")
+
+    /// Asks for this blocked iPhone to be reviewed. The request carries a
+    /// fresh DeviceCheck token; keep the returned secret (Keychain) to check
+    /// on it and redeem it later.
+    public func requestDeviceAppeal(message: String) async throws -> (id: String, secret: String) {
+        struct Response: Decodable { let id: String; let secret: String }
+        let r: Response = try await request("POST", "v1/device-check/appeals", body: ["message": message], authenticated: false)
+        return (r.id, r.secret)
+    }
+
+    /// "open", "approved", "declined" or "redeemed".
+    public func deviceAppealStatus(id: String, secret: String) async throws -> String {
+        struct Response: Decodable { let status: String }
+        let r: Response = try await request("POST", "v1/device-check/appeals/\(id)/status", body: ["secret": secret], authenticated: false)
+        return r.status
+    }
+
+    /// Unblocks this iPhone once the appeal is approved (409 if it isn't).
+    public func redeemDeviceAppeal(id: String, secret: String) async throws {
+        try await requestExpectingNoContent(
+            "POST", "v1/device-check/appeals/\(id)/redeem", body: ["secret": secret], authenticated: false)
     }
 
     /// Emails a 6-digit code. `reset` is for a forgotten account password.
@@ -946,17 +976,56 @@ public struct RelayAPIClient: Sendable {
     /// Reports an account for abuse (`POST /v1/reports`). `messages` is plaintext
     /// the user chose to forward; nothing else is sent. Throws `.http(429, ...)`
     /// at the daily cap.
+    /// An attachment forwarded with a report: what it is, a SHA-256 of the
+    /// original file, and optionally a copy (never in a child-safety report).
+    public struct ReportAttachment: Encodable, Sendable {
+        /// Index into the report's messages.
+        public let message: Int?
+        public let contentType: String
+        public let size: Int64
+        /// Lowercase hex, nil when the file isn't on the device.
+        public let sha256: String?
+        /// MD5 of the same bytes (lowercase hex), the other exact
+        /// fingerprint hash lists use (NCMEC's among them).
+        public let md5: String?
+        /// PDQ perceptual hash of a photo (64 hex digits), which also
+        /// matches resized or recompressed copies; nil for other files.
+        public let pdq: String?
+        /// PDQ hashes of the photo's centre crops (at most 8), so a copy
+        /// cropped around the edges still matches; nil for other files.
+        public let pdqCrops: [String]?
+        public let filename: String?
+        public let data: Data?
+
+        public init(message: Int?, contentType: String, size: Int64, sha256: String?, md5: String? = nil,
+                    pdq: String? = nil, pdqCrops: [String]? = nil, filename: String?, data: Data?) {
+            self.message = message
+            self.contentType = contentType
+            self.size = size
+            self.sha256 = sha256
+            self.md5 = md5
+            self.pdq = pdq
+            self.pdqCrops = pdqCrops
+            self.filename = filename
+            self.data = data
+        }
+    }
+
     public func reportAccount(
         _ accountId: String,
         reason: ReportReason,
         details: String? = nil,
-        messages: [String] = []
+        messages: [String] = [],
+        attachments: [ReportAttachment] = [],
+        anonymous: Bool = false
     ) async throws {
         struct ReportRequest: Encodable {
             let reportedAccount: String
             let reason: String
             let details: String?
             let messages: [String]?
+            let attachments: [ReportAttachment]?
+            let anonymous: Bool?
         }
         let trimmed = details?.trimmingCharacters(in: .whitespacesAndNewlines)
         try await requestExpectingNoContent(
@@ -965,7 +1034,9 @@ public struct RelayAPIClient: Sendable {
                 reportedAccount: accountId,
                 reason: reason.rawValue,
                 details: (trimmed?.isEmpty ?? true) ? nil : trimmed,
-                messages: messages.isEmpty ? nil : messages
+                messages: messages.isEmpty ? nil : messages,
+                attachments: attachments.isEmpty ? nil : attachments,
+                anonymous: anonymous ? true : nil
             )
         )
     }
@@ -1065,6 +1136,51 @@ public struct RelayAPIClient: Sendable {
         request.setValue(accessKey.base64EncodedString(), forHTTPHeaderField: "Relay-Access-Key")
         let (data, _) = try await sendWithToken(request)
         return try JSONDecoder().decode(Response.self, from: data).devices.map { try $0.model() }
+    }
+
+    // MARK: - Envelope keys
+
+    /// A device's post-quantum envelope key (CryptoCore.PQEnvelope), signed by
+    /// the account identity key over `PQEnvelope.signedMessage`.
+    public struct EnvelopeKey: Sendable, Codable, Equatable {
+        public let deviceId: UInt32
+        public let keyId: UInt32
+        public let publicKey: Data
+        public let signature: Data
+
+        public init(deviceId: UInt32, keyId: UInt32, publicKey: Data, signature: Data) {
+            self.deviceId = deviceId
+            self.keyId = keyId
+            self.publicKey = publicKey
+            self.signature = signature
+        }
+    }
+
+    /// Publishes this device's envelope key, replacing the previous one.
+    public func uploadEnvelopeKey(keyId: UInt32, publicKey: Data, signature: Data) async throws {
+        struct Req: Encodable { let keyId: UInt32; let publicKey: String; let signature: String }
+        try await requestExpectingNoContent(
+            "PUT", "v1/keys/envelope",
+            body: Req(keyId: keyId, publicKey: publicKey.base64EncodedString(),
+                      signature: signature.base64EncodedString())
+        )
+    }
+
+    /// The envelope keys of an account's devices, fetched anonymously with its
+    /// access key like `fetchPreKeyBundlesSealed` (no prekeys are used up).
+    /// Devices on older builds have none and are left out.
+    public func fetchEnvelopeKeys(account: String, accessKey: Data) async throws -> [EnvelopeKey] {
+        struct Item: Decodable { let deviceId: UInt32; let keyId: UInt32; let publicKey: String; let signature: String }
+        struct Response: Decodable { let devices: [Item] }
+        var request = makeRequest("GET", "v1/keys/\(account)/envelope")
+        request.setValue(accessKey.base64EncodedString(), forHTTPHeaderField: "Relay-Access-Key")
+        let (data, _) = try await sendWithToken(request)
+        return try JSONDecoder().decode(Response.self, from: data).devices.map {
+            guard let key = Data(base64Encoded: $0.publicKey), let sig = Data(base64Encoded: $0.signature) else {
+                throw RelayAPIError.malformedResponse
+            }
+            return EnvelopeKey(deviceId: $0.deviceId, keyId: $0.keyId, publicKey: key, signature: sig)
+        }
     }
 
     // MARK: - Group invites
@@ -1231,6 +1347,12 @@ public struct RelayAPIClient: Sendable {
     }
 
     private func sendOnce(_ request: URLRequest, authenticated: Bool) async throws -> (Data, Int) {
+        var request = request
+        if request.url?.host() == baseURL.host(),
+           let token = await RelayDeviceCheck.shared.token(
+               forPath: request.url?.path(percentEncoded: false) ?? "", authenticated: authenticated) {
+            request.setValue(token, forHTTPHeaderField: RelayDeviceCheck.headerName)
+        }
         guard authenticated else {
             var anonymous = request
             anonymous.setValue(nil, forHTTPHeaderField: "Authorization")
@@ -1297,8 +1419,9 @@ public struct RelayAPIClient: Sendable {
         let (data, response) = if let answered { answered } else { try await fetch(request, on: session) }
         guard let http = response as? HTTPURLResponse else { throw RelayAPIError.malformedResponse }
         guard (200..<300).contains(http.statusCode) else {
-            struct ErrorBody: Decodable { let error: String }
-            let message = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error ?? ""
+            struct ErrorBody: Decodable { let error: String; let rule: String? }
+            let errorBody = try? JSONDecoder().decode(ErrorBody.self, from: data)
+            let message = errorBody?.error ?? ""
             if http.statusCode == 403 {
                 struct ForbiddenBody: Decodable { let stepUp: StepUpRequired }
                 if let forbidden = try? JSONDecoder().decode(ForbiddenBody.self, from: data) { throw forbidden.stepUp }
@@ -1311,6 +1434,7 @@ public struct RelayAPIClient: Sendable {
                 let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
                 throw RelayAPIError.rateLimited(message: message, retryAfter: retryAfter)
             }
+            RelayDeviceCheck.noteRefusal(status: http.statusCode, message: message, rule: errorBody?.rule)
             throw RelayAPIError.http(status: http.statusCode, message: message)
         }
         return (data, http.statusCode)
@@ -1949,6 +2073,9 @@ public enum ReportReason: String, CaseIterable, Sendable, Identifiable {
     case harassment
     case inappropriate
     case impersonation
+    case childSafety = "child_safety"
+    case violence
+    case terrorism
     case other
 
     public var id: String { rawValue }
@@ -1959,9 +2086,16 @@ public enum ReportReason: String, CaseIterable, Sendable, Identifiable {
         case .harassment: "Harassment"
         case .inappropriate: "Inappropriate content"
         case .impersonation: "Impersonation"
+        case .childSafety: "Child safety"
+        case .violence: "Threats of violence"
+        case .terrorism: "Terrorism or violent extremism"
         case .other: "Other"
         }
     }
+
+    /// Always sends the last messages, and describes and fingerprints their
+    /// photos and files instead of copying them (the relay refuses copies).
+    public var describesFilesOnly: Bool { self == .childSafety || self == .terrorism }
 }
 
 /// Time-limited TURN credentials in coturn REST format.

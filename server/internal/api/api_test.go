@@ -36,6 +36,8 @@ type testEnv struct {
 	// clients by "<accountID>.<deviceID>" so doJSON can sign requests for a
 	// device that has registered an auth key (Basic is refused after that).
 	clients map[string]*client
+	// header is added to every request doJSON makes.
+	header map[string]string
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -105,6 +107,9 @@ func (e *testEnv) doJSON(method, path, user, pass string, body any, wantStatus i
 	req, err := http.NewRequest(method, e.srv.URL+path, bytes.NewReader(bodyBytes))
 	if err != nil {
 		e.t.Fatal(err)
+	}
+	for k, v := range e.header {
+		req.Header.Set(k, v)
 	}
 	if user != "" {
 		if c := e.clients[user]; c != nil && c.authKey != nil {

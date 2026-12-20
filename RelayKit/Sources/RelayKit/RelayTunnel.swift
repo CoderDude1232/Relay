@@ -103,7 +103,7 @@ public enum RelayTunnel {
 
     private static let carriedHeaders: Set<String> = [
         "authorization", "content-type", "if-none-match", "relay-access-key",
-        "relay-profile-write", "relay-token",
+        "relay-profile-write", "relay-token", "relay-device-check",
         "x-relay-timestamp", "x-relay-nonce", "x-relay-content-sha256",
     ]
 
