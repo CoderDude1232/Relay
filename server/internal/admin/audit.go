@@ -40,6 +40,10 @@ const (
 	ActionFingerprintsImported = "fingerprints_imported"
 	ActionFingerprintRemoved   = "fingerprint_removed"
 	ActionFingerprintFailed    = "fingerprint_change_failed"
+	ActionMailReplied          = "mail_replied"
+	ActionMailStatus           = "mail_status"
+	ActionMailFileOpened       = "mail_file_opened"
+	ActionMailFailed           = "mail_reply_failed"
 	// Account actions (stage 3): written after the passkey tap and before
 	// relayd is asked; a failure afterwards adds an account_action_failed.
 	ActionAccountSuspended   = "account_suspended"

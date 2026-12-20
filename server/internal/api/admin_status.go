@@ -91,6 +91,7 @@ func (s *Server) AdminHandler(startedAt time.Time) http.Handler {
 		_ = json.NewEncoder(w).Encode(s.AdminStatus(startedAt))
 	})
 	s.mountAdminAccountRoutes(mux)
+	s.mountAdminMailRoutes(mux)
 	return mux
 }
 

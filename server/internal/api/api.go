@@ -34,6 +34,7 @@ import (
 	"github.com/relayapp/relay-server/internal/history"
 	"github.com/relayapp/relay-server/internal/hub"
 	"github.com/relayapp/relay-server/internal/idtoken"
+	"github.com/relayapp/relay-server/internal/inbox"
 	"github.com/relayapp/relay-server/internal/kt"
 	"github.com/relayapp/relay-server/internal/limitkey"
 	"github.com/relayapp/relay-server/internal/mail"
@@ -46,6 +47,8 @@ import (
 )
 
 type Server struct {
+	// inbox pulls and answers the domain's mail (admin socket only; nil = off).
+	inbox *inbox.Inbox
 	// deviceCheck reads and sets Apple DeviceCheck bits for device bans; nil
 	// when not configured (bans then cover identifiers only).
 	deviceCheck        DeviceChecker

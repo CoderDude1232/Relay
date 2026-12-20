@@ -55,6 +55,14 @@ type Store interface {
 	AddKnownHashes(ctx context.Context, entries []KnownHash) (int, error)
 	RemoveKnownHash(ctx context.Context, id int64) error
 
+	// Mail (the Mail tab): received mail by mailbox and status, one
+	// message, everything to and from one address, and a status change.
+	MailList(ctx context.Context, box, status string, limit int) ([]Mail, error)
+	MailCounts(ctx context.Context, status string) (map[string]int64, error)
+	Mail(ctx context.Context, id int64) (*Mail, error)
+	MailThread(ctx context.Context, peer string, limit int) ([]Mail, error)
+	SetMailStatus(ctx context.Context, id int64, status string) error
+
 	// Appeals lists banned iPhones' review requests newest first; status ""
 	// means all of them.
 	Appeals(ctx context.Context, status string, limit int) ([]Appeal, error)
@@ -215,6 +223,7 @@ type Totals struct {
 	OldestQueuedMs int64
 	Reports        int64
 	OpenReports    int64
+	OpenMail       int64
 	OpenAppeals    int64
 	DatabaseBytes  int64
 }
@@ -382,8 +391,8 @@ func (d *DB) Enroll(ctx context.Context, token []byte, p Passkey) error {
 
 func (d *DB) Totals(ctx context.Context) (Totals, error) {
 	var t Totals
-	err := d.pool.QueryRow(ctx, `SELECT accounts, devices, queued, oldest_queued_ms, reports, open_reports, open_appeals, database_bytes FROM admin_totals`).
-		Scan(&t.Accounts, &t.Devices, &t.Queued, &t.OldestQueuedMs, &t.Reports, &t.OpenReports, &t.OpenAppeals, &t.DatabaseBytes)
+	err := d.pool.QueryRow(ctx, `SELECT accounts, devices, queued, oldest_queued_ms, reports, open_reports, open_appeals, database_bytes, open_mail FROM admin_totals`).
+		Scan(&t.Accounts, &t.Devices, &t.Queued, &t.OldestQueuedMs, &t.Reports, &t.OpenReports, &t.OpenAppeals, &t.DatabaseBytes, &t.OpenMail)
 	return t, err
 }
 

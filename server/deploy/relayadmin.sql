@@ -56,3 +56,8 @@ GRANT SELECT, INSERT ON known_hashes TO relayadmin;
 GRANT UPDATE (removed_at) ON known_hashes TO relayadmin;
 GRANT USAGE ON SEQUENCE known_hashes_id_seq TO relayadmin;
 GRANT SELECT ON admin_report_matches TO relayadmin;
+
+-- The Mail tab: read the domain's mail (relayd writes it) and change a
+-- received message's status. Replies go through relayd's admin socket.
+GRANT SELECT ON mail_messages TO relayadmin;
+GRANT UPDATE (status) ON mail_messages TO relayadmin;

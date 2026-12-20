@@ -34,6 +34,7 @@ type memStore struct {
 	// contentReads counts ReportContent calls.
 	contentReads int
 	known        []KnownHash
+	mail         []Mail
 }
 
 func newMemStore() *memStore {
@@ -154,7 +155,122 @@ func (m *memStore) Enroll(_ context.Context, token []byte, p Passkey) error {
 
 func (m *memStore) Totals(context.Context) (Totals, error) {
 	return Totals{Accounts: 12, Devices: 20, Queued: 3, OldestQueuedMs: time.Now().Add(-2 * time.Hour).UnixMilli(),
-		Reports: 1, OpenReports: 1, OpenAppeals: 2, DatabaseBytes: 50 << 20}, nil
+		Reports: 1, OpenReports: 1, OpenAppeals: 2, DatabaseBytes: 50 << 20, OpenMail: m.openMail()}, nil
+}
+
+func (m *memStore) openMail() int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var n int64
+	for _, x := range m.mail {
+		if x.Direction == "in" && x.Status == "open" {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *memStore) MailList(_ context.Context, box, status string, limit int) ([]Mail, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Mail
+	for i := len(m.mail) - 1; i >= 0; i-- {
+		x := m.mail[i]
+		if x.Direction == "in" && x.Status == status && (box == "" || x.Mailbox == box) && len(out) < limit {
+			out = append(out, x)
+		}
+	}
+	return out, nil
+}
+
+func (m *memStore) MailCounts(_ context.Context, status string) (map[string]int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	counts := map[string]int64{}
+	for _, x := range m.mail {
+		if x.Direction == "in" && x.Status == status {
+			counts[x.Mailbox]++
+		}
+	}
+	return counts, nil
+}
+
+func (m *memStore) Mail(_ context.Context, id int64) (*Mail, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, x := range m.mail {
+		if x.ID == id {
+			return &x, nil
+		}
+	}
+	return nil, errNotFound
+}
+
+func (m *memStore) MailThread(_ context.Context, peer string, limit int) ([]Mail, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Mail
+	for _, x := range m.mail {
+		if x.Peer == peer && len(out) < limit {
+			out = append(out, x)
+		}
+	}
+	return out, nil
+}
+
+func (m *memStore) SetMailStatus(_ context.Context, id int64, status string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.mail {
+		if m.mail[i].ID == id && m.mail[i].Direction == "in" {
+			m.mail[i].Status = status
+			return nil
+		}
+	}
+	return errNotFound
+}
+
+// fakeMail stands in for relayd's mail routes.
+type fakeMail struct {
+	mu      sync.Mutex
+	replies []string // "id:body:by"
+	syncs   int
+	fail    bool
+	// auditLen is the audit log's length when a reply arrived.
+	store    *memStore
+	auditLen int
+}
+
+func (f *fakeMail) SyncMail(context.Context) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return 0, errors.New("resend down")
+	}
+	f.syncs++
+	return 2, nil
+}
+
+func (f *fakeMail) ReplyMail(_ context.Context, id int64, body, by string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return "", errors.New("resend down")
+	}
+	if f.store != nil {
+		f.store.mu.Lock()
+		f.auditLen = len(f.store.audit)
+		f.store.mu.Unlock()
+	}
+	f.replies = append(f.replies, fmt.Sprintf("%d:%s:%s", id, body, by))
+	return "them@example.com", nil
+}
+
+func (f *fakeMail) MailFile(_ context.Context, id int64, file string) (*api.MailFile, error) {
+	if f.fail {
+		return nil, errors.New("resend down")
+	}
+	return &api.MailFile{URL: "https://files.example.com/" + file, Filename: "a.pdf", ContentType: "application/pdf"}, nil
 }
 
 func (m *memStore) SignupsByDay(context.Context) (map[int64]int64, error) {

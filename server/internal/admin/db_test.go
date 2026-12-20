@@ -250,3 +250,76 @@ func TestDBFingerprints(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Mail against real Postgres: relayd's store writes it (a Resend id only
+// once), the panel lists, counts, threads and marks it, and open mail shows
+// in the totals.
+func TestDBMail(t *testing.T) {
+	dsn := os.Getenv("RELAY_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set RELAY_TEST_DSN to run Postgres-backed admin tests")
+	}
+	st, err := store.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	db, err := OpenDB(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.pool.Exec(ctx, "DELETE FROM mail_messages"); err != nil {
+		t.Fatal(err)
+	}
+	defer db.pool.Exec(ctx, "DELETE FROM mail_messages")
+	in := store.MailMessage{ResendID: "r1", Direction: "in", Mailbox: "safety", Address: "safety@relaymsg.app", Peer: "a@tat.example",
+		From: "TCAP <a@tat.example>", Subject: "Verify", Body: "hello", Auth: "dmarc=pass",
+		Attachments: `[{"id":"f1","filename":"x.pdf","contentType":"application/pdf","size":10}]`, At: 1000}
+	id, err := st.InsertMail(ctx, in)
+	if err != nil || id == 0 {
+		t.Fatalf("insert = %d, %v", id, err)
+	}
+	if again, err := st.InsertMail(ctx, in); err != nil || again != 0 {
+		t.Fatalf("second insert of r1 = %d, %v", again, err)
+	}
+	if known, err := st.KnownMail(ctx, []string{"r1", "r2"}); err != nil || !known["r1"] || known["r2"] {
+		t.Fatalf("known = %v, %v", known, err)
+	}
+	out := store.MailMessage{ResendID: "s1", Direction: "out", Mailbox: "safety", Address: "safety@relaymsg.app", Peer: "a@tat.example",
+		Subject: "Re: Verify", Body: "thanks", ReplyOf: id, SentBy: "owner@example.com", Status: "done", Attachments: "[]", At: 2000}
+	if _, err := st.InsertMail(ctx, out); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkMailReplied(ctx, id, 2000); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := db.MailList(ctx, "safety", "open", 10)
+	if err != nil || len(list) != 1 || list[0].Files[0].Filename != "x.pdf" || list[0].RepliedAt != 2000 {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	if counts, err := db.MailCounts(ctx, "open"); err != nil || counts["safety"] != 1 || len(counts) != 1 {
+		t.Fatalf("counts = %v, %v", counts, err)
+	}
+	if tot, err := db.Totals(ctx); err != nil || tot.OpenMail != 1 {
+		t.Fatalf("totals = %+v, %v", tot, err)
+	}
+	thread, err := db.MailThread(ctx, "a@tat.example", 10)
+	if err != nil || len(thread) != 2 || thread[0].Direction != "in" || thread[1].SentBy != "owner@example.com" {
+		t.Fatalf("thread = %+v, %v", thread, err)
+	}
+	if err := db.SetMailStatus(ctx, id, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetMailStatus(ctx, thread[1].ID, "open"); err != errNotFound {
+		t.Fatalf("a sent message's status changed: %v", err)
+	}
+	if m, err := db.Mail(ctx, id); err != nil || m.Status != "done" {
+		t.Fatalf("mail = %+v, %v", m, err)
+	}
+	if n, err := st.DeleteMailBefore(ctx, 1500); err != nil || n != 1 {
+		t.Fatalf("deleted %d, %v", n, err)
+	}
+}

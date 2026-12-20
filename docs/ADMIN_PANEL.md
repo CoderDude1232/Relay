@@ -277,6 +277,38 @@ the email, number and sign-in). "Delete now" on a ban under way still works.
 Usernames that sexualise children or promote terrorism are refused at sign-up
 and rename (server/README.md, *Blocked usernames*).
 
+### Mail — built
+
+**Mail** (top bar, with a count of open mail) is the inbox for every
+relaymsg.app address. Resend receives the mail (the domain's MX points at
+it); relayd pulls it every minute with the Resend key it already holds and
+keeps a plain-text copy; relayadmin reads it from the database (read, and
+change status only) and asks relayd over the admin socket to send replies,
+so the panel still holds no keys.
+
+- Mailboxes: Safety, Abuse, Security (flagged red), Legal, Privacy, Support,
+  Hello, and Other for any other address. Each has Open, Done and Spam.
+- A message shows From, To, Cc, Reply-To and the SPF/DKIM/DMARC results:
+  **Unverified sender** when the sender's domain didn't vouch for it,
+  **Failed DMARC** (likely forged) when it says it didn't send it. Mail to
+  safety@ carries a warning about abuse material.
+- Bodies are plain text only: email HTML is never rendered, links aren't
+  clickable, and remote images never load (so no tracking pixels).
+- Attachments stay with Resend. Opening one fetches a one-hour link through
+  relayd, opens it in a new tab, and writes `mail_file_opened` to the audit
+  log first.
+- **Reply** sends plain text from the address the mail was sent to (as
+  "Relay Support", "Relay Safety", …) with the original quoted and proper
+  threading headers; the sent reply is stored and shown in **Everything
+  with** the sender. `mail_replied` is written first (no entry, no reply);
+  a failed send is logged as `mail_reply_failed` and keeps the draft.
+- Status changes (`mail_status`) are audited too. Session and CSRF only, no
+  passkey tap, like the fingerprint list.
+- Copies are deleted after two years. **Check now** pulls straight away.
+
+Resend's own Inboxes viewer isn't needed (it's paid past three); receiving
+itself is free and covers every address.
+
 ### Fingerprint matching — built
 
 The reporter's phone sends three fingerprints with each reported file:

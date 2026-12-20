@@ -32,6 +32,7 @@ import (
 	"github.com/relayapp/relay-server/internal/history"
 	"github.com/relayapp/relay-server/internal/hub"
 	"github.com/relayapp/relay-server/internal/idtoken"
+	"github.com/relayapp/relay-server/internal/inbox"
 	"github.com/relayapp/relay-server/internal/kt"
 	"github.com/relayapp/relay-server/internal/mail"
 	"github.com/relayapp/relay-server/internal/oprf"
@@ -206,6 +207,9 @@ func main() {
 	oprfKey := flag.String("oprf-key", "", "path to the blinded-discovery OPRF secret key (hex ristretto255 scalar); generated if absent, enables /v1/directory/*")
 	passkeyRPID := flag.String("passkey-rp-id", api.DefaultPasskeyRPID, "WebAuthn relying party ID for passkey sign-in")
 	passkeyOrigins := flag.String("passkey-origins", api.DefaultPasskeyOrigin, "comma-separated origins accepted in passkey clientDataJSON")
+	inboxOn := flag.Bool("inbox", true, "with -resend-key-file: pull mail sent to -inbox-domain's addresses from Resend for relayadmin's Mail tab, and send its replies")
+	inboxDomain := flag.String("inbox-domain", "relaymsg.app", "the domain whose received mail -inbox keeps")
+	inboxEvery := flag.Duration("inbox-every", time.Minute, "how often -inbox checks for new mail")
 	resendKeyFile := flag.String("resend-key-file", "", "path to a file holding the Resend API key; enables email codes (POST /v1/email/code)")
 	emailFrom := flag.String("email-from", "Relay <codes@relaymsg.app>", "From address for code emails (its domain must be verified with Resend)")
 	emailDailyCap := flag.Int("email-daily-cap", 90, "code emails sent per day across everyone (Resend's free plan allows 100)")
@@ -498,6 +502,12 @@ func main() {
 		}
 		apiServer.SetEmailCodes(mail.NewResend(strings.TrimSpace(string(key)), *emailFrom), *emailDailyCap)
 		slog.Info("email codes enabled")
+		if *inboxOn {
+			ib := inbox.New(inbox.NewResendAPI(strings.TrimSpace(string(key))), st, *inboxDomain)
+			apiServer.SetInbox(ib)
+			go ib.Run(context.Background(), *inboxEvery)
+			slog.Info("inbox enabled", "domain", *inboxDomain)
+		}
 	}
 	if *tunnelKey != "" {
 		key, err := tunnel.LoadOrCreateKey(*tunnelKey)

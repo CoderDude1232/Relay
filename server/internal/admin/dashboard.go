@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/relayapp/relay-server/internal/api"
@@ -19,6 +20,7 @@ var templateFuncs = template.FuncMap{
 	"account":  accountLabel,
 	"reason":   reasonLabel,
 	"inc":      func(i int) int { return i + 1 },
+	"lower":    strings.ToLower,
 	// attachmentRow pairs an attachment with its report page for the
 	// template: its matches on the known list, and what the "add to the
 	// list" forms need.

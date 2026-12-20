@@ -26,6 +26,7 @@ type PageHeader struct {
 	// For the nav badges; 0 when they can't be read.
 	OpenReports int64
 	OpenAppeals int64
+	OpenMail    int64
 }
 
 func (s *Server) header(ctx context.Context, sess *session, page string) PageHeader {
@@ -33,7 +34,7 @@ func (s *Server) header(ctx context.Context, sess *session, page string) PageHea
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if t, err := s.store.Totals(ctx); err == nil {
-		h.OpenReports, h.OpenAppeals = t.OpenReports, t.OpenAppeals
+		h.OpenReports, h.OpenAppeals, h.OpenMail = t.OpenReports, t.OpenAppeals, t.OpenMail
 	}
 	return h
 }

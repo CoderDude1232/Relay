@@ -415,6 +415,19 @@ panel lists those first. Because matching is a query, an entry added later flags
 older reports as well. The app computes PDQ on the reporter's phone
 (`Relay/PDQHash.swift`, following Meta's reference); the relay never sees the files.
 
+**Mail (relayadmin's Mail tab).** With `-resend-key-file`, relayd also pulls mail sent
+to `-inbox-domain`'s addresses (default `relaymsg.app`) from Resend's receiving API
+every `-inbox-every` (1m), and keeps a plain-text copy in `mail_messages` (HTML is
+converted to text; attachments are only described, the files stay with Resend). Mail
+for another domain on the same Resend team is skipped. It's sorted by the address it
+was sent to (`safety`, `abuse`, `security`, `legal`, `privacy`, `support`, `hello`,
+else `other`; a `+tag` is ignored). Copies older than two years are deleted.
+`-inbox=false` turns it off. The admin socket adds `POST /mail/sync` (check now →
+`{new}`), `POST /mail/{id}/reply` (`{body, by}` → sends a plain-text reply from the
+address the mail was sent to, with `In-Reply-To`/`References`, and stores it →
+`{id, to}`) and `POST /mail/{id}/files/{file}` (a fresh Resend link to a received file
+→ `{url, filename, contentType}`).
+
 **Username reuse cooldown.** Sealed-sender certificates carry the sender's
 username for up to 7 days, so a released name — renamed away from, or freed by
 account deletion — can't be claimed by **another** account for **7 days**

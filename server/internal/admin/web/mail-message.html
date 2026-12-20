@@ -1,0 +1,97 @@
+{{template "head" "Mail"}}
+</head>
+<body>
+{{template "topbar" .PageHeader}}
+<main>
+  {{with .Mail}}
+  <p class="crumbs small"><a href="/mail">Mail</a> / <a href="/mail?box={{.Mailbox}}">{{.MailboxLabel}}</a></p>
+  <div class="page-head">
+    <div>
+      <h1>{{if .Subject}}{{.Subject}}{{else}}(no subject){{end}}</h1>
+      <div class="appeal-meta">
+        <span class="pill{{if .Urgent}} bad{{end}}">{{.MailboxLabel}}</span>
+        {{if eq .Direction "in"}}{{template "mailpill" .Status}}{{else}}<span class="pill good">Sent</span>{{end}}
+        <span>{{time .At}}</span>
+      </div>
+    </div>
+  </div>
+  {{end}}
+
+  {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+  {{if .Notice}}<div class="notice good">{{.Notice}}</div>{{end}}
+
+  <div class="split">
+    <div class="stack">
+      {{with .Mail}}
+      {{if eq .Direction "in"}}
+      {{if .Forged}}<div class="notice bad"><strong>Likely forged.</strong> The sender's domain says it didn't send this (DMARC failed). Don't trust who it claims to be from, and don't open its files.</div>
+      {{else if not .Verified}}<div class="notice warn"><strong>Unverified sender.</strong> The sender's domain didn't vouch for this message, so it may not be from who it says. Check before acting on it.</div>{{end}}
+      {{if eq .Mailbox "safety"}}<div class="notice bad">Mail to safety@ can describe or include child abuse or terrorist material. Don't open files from senders you don't know; refer what it describes instead (Reports → Authorities).</div>{{end}}
+      {{end}}
+      <section>
+        <dl class="mail-head">
+          <dt>From</dt><dd>{{.From}}</dd>
+          <dt>To</dt><dd>{{.To}}</dd>
+          {{if .Cc}}<dt>Cc</dt><dd>{{.Cc}}</dd>{{end}}
+          {{if .ReplyTo}}<dt>Reply to</dt><dd>{{.ReplyTo}}</dd>{{end}}
+          {{if .Auth}}<dt>Checks</dt><dd class="mono">{{.Auth}}</dd>{{end}}
+          {{if .SentBy}}<dt>Sent by</dt><dd>{{.SentBy}}</dd>{{end}}
+        </dl>
+        <pre class="mail-body">{{.Body}}</pre>
+        {{if .Files}}
+        <h3>Files</h3>
+        <ul class="mail-files">
+          {{range .Files}}<li><a href="/mail/{{$.Mail.ID}}/files/{{.ID}}" rel="noopener noreferrer" target="_blank">{{if .Filename}}{{.Filename}}{{else}}(unnamed){{end}}</a> <span class="muted small">{{.ContentType}} · {{bytes .Size}}</span></li>{{end}}
+        </ul>
+        <p class="muted small">Opens from Resend's servers in a new tab, and is recorded in the audit log.</p>
+        {{end}}
+      </section>
+      {{end}}
+
+      {{if gt (len .Thread) 1}}
+      <section>
+        <h2>Everything with {{.Mail.Peer}}</h2>
+        <ul class="mail-list">
+          {{range .Thread}}<li>
+            <a href="/mail/{{.ID}}" class="mail-row{{if eq .ID $.Mail.ID}} current{{end}}">
+              <span class="mail-top">
+                {{if eq .Direction "out"}}<span class="pill good">Sent</span>{{else}}<span class="pill">Received</span>{{end}}
+                <span class="mail-subject">{{if .Subject}}{{.Subject}}{{else}}(no subject){{end}}</span>
+                <span class="small muted mail-when">{{time .At}}</span>
+              </span>
+              <span class="small muted">{{.Snippet}}</span>
+            </a>
+          </li>{{end}}
+        </ul>
+      </section>
+      {{end}}
+    </div>
+
+    <aside class="stack">
+      {{if eq .Mail.Direction "in"}}
+      <section>
+        <h2>Reply</h2>
+        {{if .CanReply}}
+        <form method="post" action="/mail/{{.Mail.ID}}/reply" class="stack">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <p class="muted small">From <strong>{{.Mail.Address}}</strong> to {{if .Mail.ReplyTo}}{{.Mail.ReplyTo}}{{else}}{{.Mail.Peer}}{{end}}, as plain text, with their message quoted below.</p>
+          <textarea name="body" rows="10" maxlength="20000" required>{{.Draft}}</textarea>
+          <label class="small"><input type="checkbox" name="done" value="1" checked> Mark done</label>
+          <button type="submit">Send reply</button>
+        </form>
+        {{else}}<p class="muted small">Replies are off: relayadmin can't reach relayd.</p>{{end}}
+      </section>
+      <section>
+        <h2>Status</h2>
+        <form method="post" action="/mail/{{.Mail.ID}}/status" class="row">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          {{range $k, $v := .Statuses}}{{if ne $k $.Mail.Status}}<button type="submit" name="status" value="{{$k}}" class="ghost small">Mark {{$v | lower}}</button>{{end}}{{end}}
+        </form>
+        <p class="muted small">Changes are written to the audit log.</p>
+      </section>
+      {{end}}
+    </aside>
+  </div>
+</main>
+</body>
+</html>

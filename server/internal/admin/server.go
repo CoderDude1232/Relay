@@ -38,7 +38,9 @@ type Config struct {
 	Status   StatusSource
 	// Accounts carries out account actions; nil turns them off.
 	Accounts AccountActions
-	Now      func() time.Time
+	// Mail fetches mail, sends replies and links to files; nil turns those off.
+	Mail MailActions
+	Now  func() time.Time
 }
 
 // Server is the panel's HTTP handler.
@@ -49,6 +51,7 @@ type Server struct {
 	store    Store
 	status   StatusSource
 	accounts AccountActions
+	mail     MailActions
 	now      func() time.Time
 	wa       *webauthn.WebAuthn
 	sessions *sessionStore
@@ -93,7 +96,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	return &Server{
 		origin: cfg.Origin, secure: u.Scheme == "https",
-		identity: cfg.Identity, store: cfg.Store, status: cfg.Status, accounts: cfg.Accounts, now: now,
+		identity: cfg.Identity, store: cfg.Store, status: cfg.Status, accounts: cfg.Accounts, mail: cfg.Mail, now: now,
 		wa: wa, sessions: newSessionStore(now), pages: pages,
 		static: http.StripPrefix("/static/", http.FileServerFS(static)),
 	}, nil
@@ -123,6 +126,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /fingerprints/add", s.handleFingerprintAdd)
 	mux.HandleFunc("POST /fingerprints/import", s.handleFingerprintImport)
 	mux.HandleFunc("POST /fingerprints/{id}/remove", s.handleFingerprintRemove)
+	mux.HandleFunc("GET /mail", s.handleMailList)
+	mux.HandleFunc("POST /mail/sync", s.handleMailSync)
+	mux.HandleFunc("GET /mail/{id}", s.handleMail)
+	mux.HandleFunc("POST /mail/{id}/status", s.handleMailStatus)
+	mux.HandleFunc("POST /mail/{id}/reply", s.handleMailReply)
+	mux.HandleFunc("GET /mail/{id}/files/{file}", s.handleMailFile)
 	mux.HandleFunc("GET /appeals", s.handleAppeals)
 	mux.HandleFunc("POST /appeals/{id}/action/begin", s.handleAppealBegin)
 	mux.HandleFunc("POST /appeals/{id}/action/finish", s.handleAppealFinish)

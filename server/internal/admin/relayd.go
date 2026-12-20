@@ -238,3 +238,84 @@ func (s *SocketStatus) AccountAction(ctx context.Context, accountID, action, rul
 		return "", fmt.Errorf("relayd %s: %s", action, resp.Status)
 	}
 }
+
+// mailCall posts to a mail route on the admin socket.
+func (s *SocketStatus) mailCall(ctx context.Context, path string, payload any, timeout time.Duration) (int, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var body io.Reader
+	if payload != nil {
+		b, _ := json.Marshal(payload)
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://relayd"+path, body)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := *s.client
+	client.Timeout = 0
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<14))
+	return resp.StatusCode, data, nil
+}
+
+// SyncMail asks relayd to check Resend for new mail now.
+func (s *SocketStatus) SyncMail(ctx context.Context) (int, error) {
+	status, body, err := s.mailCall(ctx, "/mail/sync", nil, 2*time.Minute)
+	if err != nil {
+		return 0, err
+	}
+	if status != http.StatusOK {
+		return 0, fmt.Errorf("relayd mail sync: %d", status)
+	}
+	var res api.MailSyncResult
+	if err := json.Unmarshal(body, &res); err != nil {
+		return 0, err
+	}
+	return res.New, nil
+}
+
+// ReplyMail asks relayd to send a reply to received message id.
+func (s *SocketStatus) ReplyMail(ctx context.Context, id int64, text, by string) (string, error) {
+	status, body, err := s.mailCall(ctx, fmt.Sprintf("/mail/%d/reply", id), map[string]string{"body": text, "by": by}, 30*time.Second)
+	if err != nil {
+		return "", err
+	}
+	switch status {
+	case http.StatusOK:
+		var res api.MailReplyResult
+		if err := json.Unmarshal(body, &res); err != nil {
+			return "", err
+		}
+		return res.To, nil
+	case http.StatusNotFound:
+		return "", errNotFound
+	default:
+		return "", fmt.Errorf("relayd mail reply: %d", status)
+	}
+}
+
+// MailFile asks relayd for a fresh link to a received file.
+func (s *SocketStatus) MailFile(ctx context.Context, id int64, file string) (*api.MailFile, error) {
+	status, body, err := s.mailCall(ctx, fmt.Sprintf("/mail/%d/files/%s", id, url.PathEscape(file)), nil, 30*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	switch status {
+	case http.StatusOK:
+		var f api.MailFile
+		if err := json.Unmarshal(body, &f); err != nil {
+			return nil, err
+		}
+		return &f, nil
+	case http.StatusNotFound:
+		return nil, errNotFound
+	default:
+		return nil, fmt.Errorf("relayd mail file: %d", status)
+	}
+}

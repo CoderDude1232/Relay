@@ -61,10 +61,20 @@ func TestWritePreview(t *testing.T) {
 	_, appeals := b.do(http.MethodGet, "/appeals?status=all", nil, "")
 	_, fingerprints := b.do(http.MethodGet, "/fingerprints", nil, "")
 	_, reports = b.do(http.MethodGet, "/reports", nil, "")
+	h.withMail()
+	h.store.mu.Lock()
+	h.store.mail[1].Body = "Hi,\n\nI got a new phone and now Relay says my account is locked. I still have my old phone but it's broken.\n\nCan you help?\n\nSam"
+	h.store.mail = append(h.store.mail, Mail{ID: 4, Direction: "out", Mailbox: "support", Address: "support@relaymsg.app",
+		Peer: "sam@example.com", From: "Relay Support <support@relaymsg.app>", To: "sam@example.com", Subject: "Re: Can't sign in",
+		Body: "Sign in with your recovery key.", SentBy: admin1, Status: "done", At: h.store.mail[0].At + 600000})
+	h.store.mu.Unlock()
+	_, mailList := b.do(http.MethodGet, "/mail", nil, "")
+	_, mailMsg := b.do(http.MethodGet, "/mail/2", nil, "")
+	_, mailSafety := b.do(http.MethodGet, "/mail/3", nil, "")
 	_, content := b.postForm("/reports/"+reportID+"/content", url.Values{"csrf": {b.csrf("/reports/" + reportID)}})
 	for name, page := range map[string]string{"dashboard.html": dash, "login.html": login, "enroll.html": enroll,
 		"reports.html": reports, "report.html": report, "report-content.html": content, "appeals.html": appeals,
-		"fingerprints.html": fingerprints} {
+		"fingerprints.html": fingerprints, "mail.html": mailList, "mail-message.html": mailMsg, "mail-safety.html": mailSafety} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(inline(page)), 0o644); err != nil {
 			t.Fatal(err)
 		}

@@ -55,6 +55,36 @@ END $$`,
     name        TEXT   NOT NULL,
     expires_at  BIGINT NOT NULL
 )`,
+	// Mail to the domain's addresses (support@, safety@, …), pulled from
+	// Resend by relayd (internal/inbox) for the panel's Mail tab, and the
+	// replies sent from it. The one admin table relayd writes. relayadmin
+	// may read it and change status only.
+	`CREATE TABLE IF NOT EXISTS mail_messages (
+    id          BIGSERIAL PRIMARY KEY,
+    resend_id   TEXT   NOT NULL DEFAULT '',
+    direction   TEXT   NOT NULL CHECK (direction IN ('in', 'out')),
+    mailbox     TEXT   NOT NULL,
+    address     TEXT   NOT NULL,
+    peer        TEXT   NOT NULL,
+    from_header TEXT   NOT NULL DEFAULT '',
+    to_header   TEXT   NOT NULL DEFAULT '',
+    cc_header   TEXT   NOT NULL DEFAULT '',
+    reply_to    TEXT   NOT NULL DEFAULT '',
+    subject     TEXT   NOT NULL DEFAULT '',
+    body        TEXT   NOT NULL DEFAULT '',
+    message_id  TEXT   NOT NULL DEFAULT '',
+    refs        TEXT   NOT NULL DEFAULT '',
+    auth        TEXT   NOT NULL DEFAULT '',
+    attachments TEXT   NOT NULL DEFAULT '[]',
+    reply_of    BIGINT NOT NULL DEFAULT 0,
+    sent_by     TEXT   NOT NULL DEFAULT '',
+    status      TEXT   NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done', 'spam')),
+    replied_at  BIGINT NOT NULL DEFAULT 0,
+    at          BIGINT NOT NULL
+)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_mail_resend ON mail_messages (resend_id) WHERE resend_id <> ''`,
+	`CREATE INDEX IF NOT EXISTS idx_mail_box ON mail_messages (mailbox, status, at)`,
+	`CREATE INDEX IF NOT EXISTS idx_mail_peer ON mail_messages (peer, at)`,
 	`CREATE OR REPLACE VIEW admin_totals AS SELECT
     (SELECT count(*) FROM accounts)                       AS accounts,
     (SELECT count(*) FROM devices)                        AS devices,
@@ -63,7 +93,8 @@ END $$`,
     (SELECT count(*) FROM reports)                        AS reports,
     pg_database_size(current_database())                  AS database_bytes,
     (SELECT count(*) FROM reports WHERE status = 'open')  AS open_reports,
-    (SELECT count(*) FROM device_appeals WHERE status = 'open') AS open_appeals`,
+    (SELECT count(*) FROM device_appeals WHERE status = 'open') AS open_appeals,
+    (SELECT count(*) FROM mail_messages WHERE direction = 'in' AND status = 'open') AS open_mail`,
 	// Account creation times are already rounded to the day.
 	`CREATE OR REPLACE VIEW admin_signups_by_day AS
     SELECT created_at / 86400000 AS day, count(*) AS accounts
