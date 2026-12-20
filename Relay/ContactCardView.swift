@@ -477,7 +477,7 @@ struct ReportContactSheet: View {
                 Section {
                     Toggle("Report Anonymously", isOn: $anonymous)
                 } footer: {
-                    Text("Relay stores the report without your name, so the Relay team can't see who sent it.")
+                    Text("Relay stores the report without your name, so the Relay team can't see who sent it. That also means they can't send you updates on it or ask you anything about it.")
                 }
 
                 Section {

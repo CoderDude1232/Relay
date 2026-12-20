@@ -40,7 +40,9 @@ type Config struct {
 	Accounts AccountActions
 	// Mail fetches mail, sends replies and links to files; nil turns those off.
 	Mail MailActions
-	Now  func() time.Time
+	// Reporter sends updates to reporters; nil turns that off.
+	Reporter ReporterUpdates
+	Now      func() time.Time
 }
 
 // Server is the panel's HTTP handler.
@@ -52,6 +54,7 @@ type Server struct {
 	status   StatusSource
 	accounts AccountActions
 	mail     MailActions
+	reporter ReporterUpdates
 	now      func() time.Time
 	wa       *webauthn.WebAuthn
 	sessions *sessionStore
@@ -96,7 +99,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	return &Server{
 		origin: cfg.Origin, secure: u.Scheme == "https",
-		identity: cfg.Identity, store: cfg.Store, status: cfg.Status, accounts: cfg.Accounts, mail: cfg.Mail, now: now,
+		identity: cfg.Identity, store: cfg.Store, status: cfg.Status, accounts: cfg.Accounts, mail: cfg.Mail, reporter: cfg.Reporter, now: now,
 		wa: wa, sessions: newSessionStore(now), pages: pages,
 		static: http.StripPrefix("/static/", http.FileServerFS(static)),
 	}, nil
@@ -120,6 +123,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /reports/{id}/attachments/{idx}", s.handleReportAttachment)
 	mux.HandleFunc("POST /reports/{id}/status", s.handleReportStatus)
 	mux.HandleFunc("POST /reports/{id}/referral", s.handleReportReferral)
+	mux.HandleFunc("POST /reports/{id}/reporter-update", s.handleReporterUpdate)
 	mux.HandleFunc("POST /reports/{id}/action/begin", s.handleActionBegin)
 	mux.HandleFunc("POST /reports/{id}/action/finish", s.handleActionFinish)
 	mux.HandleFunc("GET /fingerprints", s.handleFingerprints)

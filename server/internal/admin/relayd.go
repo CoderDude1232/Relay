@@ -319,3 +319,30 @@ func (s *SocketStatus) MailFile(ctx context.Context, id int64, file string) (*ap
 		return nil, fmt.Errorf("relayd mail file: %d", status)
 	}
 }
+
+// UpdateReporter asks relayd to send a report's reporter an update.
+func (s *SocketStatus) UpdateReporter(ctx context.Context, reportID, status string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	payload, _ := json.Marshal(map[string]string{"status": status})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://relayd/reports/"+url.PathEscape(reportID)+"/update", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNoContent:
+		return nil
+	case http.StatusNotFound:
+		return errNotFound
+	case http.StatusConflict:
+		return errAnonymous
+	default:
+		return fmt.Errorf("relayd report update: %s", resp.Status)
+	}
+}

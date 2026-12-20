@@ -83,6 +83,7 @@ func (s *Server) mountAdminAccountRoutes(mux *http.ServeMux) {
 		s.reindexAccount(id)
 		return nil
 	}))
+	mux.HandleFunc("POST /reports/{id}/update", s.handleAdminReportUpdate)
 	mux.HandleFunc("POST /appeals/{id}/approve", s.handleAdminAppeal(true))
 	mux.HandleFunc("POST /appeals/{id}/decline", s.handleAdminAppeal(false))
 }
@@ -104,5 +105,31 @@ func (s *Server) adminAccount(act func(ctx context.Context, id string) error) ht
 		default:
 			w.WriteHeader(http.StatusNoContent)
 		}
+	}
+}
+
+// handleAdminReportUpdate sends the reporter an update on their report:
+// POST /reports/{id}/update {"status": "reviewing" | "actioned" | "no_action"}
+// → 204; 404 unknown report, 409 an anonymous one (nobody to tell).
+func (s *Server) handleAdminReportUpdate(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Status string `json:"status"`
+	}
+	if !adminAccountIDPattern.MatchString(id) || json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&req) != nil ||
+		!store.ReportUpdateStatuses[req.Status] {
+		httpError(w, http.StatusBadRequest, "report id and a status (reviewing, actioned, no_action) required")
+		return
+	}
+	switch err := s.sendReportUpdate(id, req.Status); {
+	case errors.Is(err, store.ErrNotFound):
+		httpError(w, http.StatusNotFound, "no such report")
+	case errors.Is(err, store.ErrAnonymousReport):
+		httpError(w, http.StatusConflict, "anonymous report")
+	case err != nil:
+		slog.Error("admin socket: report update failed", "err", err)
+		httpError(w, http.StatusInternalServerError, "report update failed")
+	default:
+		w.WriteHeader(http.StatusNoContent)
 	}
 }

@@ -32,9 +32,15 @@ func (s *Server) deliverAccountNotices(accountID string, deviceID uint32, send f
 		return
 	}
 	for i, n := range notices {
-		if !send(&relaypb.ServerFrame{Payload: &relaypb.ServerFrame_AccountNotice{
+		frame := &relaypb.ServerFrame{Payload: &relaypb.ServerFrame_AccountNotice{
 			AccountNotice: &relaypb.AccountNotice{Kind: n.Kind, TimeMs: n.TimeMs},
-		}}) {
+		}}
+		if n.ReportRef != "" {
+			frame = &relaypb.ServerFrame{Payload: &relaypb.ServerFrame_ReportUpdate{
+				ReportUpdate: &relaypb.ReportUpdate{ReportRef: n.ReportRef, Status: n.Kind, ReportedUsername: n.Detail, TimeMs: n.TimeMs},
+			}}
+		}
+		if !send(frame) {
 			// Not handed to the socket: keep this and the rest for the next
 			// connection rather than lose a security notice.
 			for _, rest := range notices[i:] {
@@ -45,4 +51,18 @@ func (s *Server) deliverAccountNotices(accountID string, deviceID uint32, send f
 			return
 		}
 	}
+}
+
+// sendReportUpdate tells a report's reporter where it stands (from the
+// panel): now, on their connected devices, and at the next connection on the
+// others.
+func (s *Server) sendReportUpdate(reportID, status string) error {
+	reporter, err := s.store.AddReportUpdate(reportID, status)
+	if err != nil {
+		return err
+	}
+	for _, live := range s.hub.AccountSessions(reporter) {
+		s.deliverAccountNotices(reporter, live.DeviceID, live.Session.Send)
+	}
+	return nil
 }

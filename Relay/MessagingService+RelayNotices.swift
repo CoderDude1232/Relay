@@ -32,6 +32,34 @@ extension MessagingService {
         postRelayNotice("\(what) from another of your devices (\(when)). If this wasn't you, someone has access to one of your devices: remove it in Profile → Linked Devices, then check your passkeys, recovery key and account password.")
     }
 
+    /// The Relay team's update on a report this account filed.
+    func noteReportUpdate(ref: String, status: String, reportedUsername: String) {
+        let ref = String(ref.prefix(8).filter { $0.isLetter || $0.isNumber })
+        // Usernames are a-z, 0-9 and ._- on the relay; keep only those.
+        let cleaned = String(reportedUsername.prefix(64).filter { $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) })
+        let name = cleaned.isEmpty ? nil : "@\(cleaned)"
+        let which = name.map { "your report about \($0) (ref \(ref))" } ?? "your report (ref \(ref))"
+        let replyHint = relayTeamChat ? " If you have questions, reply here." : ""
+        switch status {
+        case "reviewing":
+            postRelayNotice("Update on \(which): we're looking into it.\(replyHint)")
+        case "actioned":
+            postRelayNotice("Update on \(which): we've taken action. Thanks for helping keep Relay safe.\(replyHint)")
+        case "no_action":
+            postRelayNotice("Update on \(which): we reviewed it and didn't take action this time. If it happens again, you can report it again or block them.\(replyHint)")
+        default:
+            postRelayNotice("There's an update on \(which).\(replyHint)")
+        }
+    }
+
+    /// Confirms a report was sent, in the Relay chat where its updates arrive.
+    func noteReportSent(aboutAccount account: String) {
+        let who = displayName(forAccount: account)
+        postRelayNotice(relayTeamChat
+            ? "We received your report about \(who). We'll post updates on it here, and the Relay team may message you here if we need more detail."
+            : "We received your report about \(who). We'll post updates on it here.")
+    }
+
     func noteAccountCreated(username: String) {
         postRelayNotice("Your account @\(username) was created on this device. Your messages are end-to-end encrypted — not even Relay can read them.")
     }

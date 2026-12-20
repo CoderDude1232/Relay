@@ -316,6 +316,18 @@ public nonisolated struct Relay_V1_ServerFrame: Sendable {
     set {payload = .accountNotice(newValue)}
   }
 
+  /// An update from the Relay team on a report this account filed (set in
+  /// the admin panel). Stored for offline devices like AccountNotice. Not
+  /// end-to-end encrypted: the relay holds the report anyway. It carries no
+  /// report content, only which report and where it stands.
+  public var reportUpdate: Relay_V1_ReportUpdate {
+    get {
+      if case .reportUpdate(let v)? = payload {return v}
+      return Relay_V1_ReportUpdate()
+    }
+    set {payload = .reportUpdate(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Payload: Equatable, Sendable {
@@ -338,8 +350,37 @@ public nonisolated struct Relay_V1_ServerFrame: Sendable {
     /// briefly had access to can't quietly add a way back in. Not end-to-end
     /// encrypted: the relay made the change.
     case accountNotice(Relay_V1_AccountNotice)
+    /// An update from the Relay team on a report this account filed (set in
+    /// the admin panel). Stored for offline devices like AccountNotice. Not
+    /// end-to-end encrypted: the relay holds the report anyway. It carries no
+    /// report content, only which report and where it stands.
+    case reportUpdate(Relay_V1_ReportUpdate)
 
   }
+
+  public init() {}
+}
+
+public nonisolated struct Relay_V1_ReportUpdate: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// The report's reference: the first 8 hex digits of its id, upper case.
+  public var reportRef: String = String()
+
+  /// reviewing, actioned or no_action. Clients show a generic update for
+  /// statuses they don't know.
+  public var status: String = String()
+
+  /// The reported account's username when the update was sent; "" if it has
+  /// none (or was deleted).
+  public var reportedUsername: String = String()
+
+  /// When the update was sent (relay clock, ms).
+  public var timeMs: Int64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 }
@@ -722,7 +763,7 @@ nonisolated extension Relay_V1_AckRequest: SwiftProtobuf.Message, SwiftProtobuf.
 
 nonisolated extension Relay_V1_ServerFrame: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ServerFrame"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}send_response\0\u{1}envelope\0\u{3}queue_empty\0\u{1}nuke\0\u{3}device_list_changed\0\u{3}account_notice\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}send_response\0\u{1}envelope\0\u{3}queue_empty\0\u{1}nuke\0\u{3}device_list_changed\0\u{3}account_notice\0\u{3}report_update\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -808,6 +849,19 @@ nonisolated extension Relay_V1_ServerFrame: SwiftProtobuf.Message, SwiftProtobuf
           self.payload = .accountNotice(v)
         }
       }()
+      case 7: try {
+        var v: Relay_V1_ReportUpdate?
+        var hadOneofValue = false
+        if let current = self.payload {
+          hadOneofValue = true
+          if case .reportUpdate(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.payload = .reportUpdate(v)
+        }
+      }()
       default: break
       }
     }
@@ -843,6 +897,10 @@ nonisolated extension Relay_V1_ServerFrame: SwiftProtobuf.Message, SwiftProtobuf
       guard case .accountNotice(let v)? = self.payload else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
     }()
+    case .reportUpdate?: try {
+      guard case .reportUpdate(let v)? = self.payload else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+    }()
     case nil: break
     }
     try unknownFields.traverse(visitor: &visitor)
@@ -850,6 +908,51 @@ nonisolated extension Relay_V1_ServerFrame: SwiftProtobuf.Message, SwiftProtobuf
 
   public static func ==(lhs: Relay_V1_ServerFrame, rhs: Relay_V1_ServerFrame) -> Bool {
     if lhs.payload != rhs.payload {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Relay_V1_ReportUpdate: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ReportUpdate"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}report_ref\0\u{1}status\0\u{3}reported_username\0\u{3}time_ms\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.reportRef) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.status) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.reportedUsername) }()
+      case 4: try { try decoder.decodeSingularInt64Field(value: &self.timeMs) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.reportRef.isEmpty {
+      try visitor.visitSingularStringField(value: self.reportRef, fieldNumber: 1)
+    }
+    if !self.status.isEmpty {
+      try visitor.visitSingularStringField(value: self.status, fieldNumber: 2)
+    }
+    if !self.reportedUsername.isEmpty {
+      try visitor.visitSingularStringField(value: self.reportedUsername, fieldNumber: 3)
+    }
+    if self.timeMs != 0 {
+      try visitor.visitSingularInt64Field(value: self.timeMs, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Relay_V1_ReportUpdate, rhs: Relay_V1_ReportUpdate) -> Bool {
+    if lhs.reportRef != rhs.reportRef {return false}
+    if lhs.status != rhs.status {return false}
+    if lhs.reportedUsername != rhs.reportedUsername {return false}
+    if lhs.timeMs != rhs.timeMs {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

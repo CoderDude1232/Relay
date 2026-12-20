@@ -838,6 +838,8 @@ final class MessagingService {
                     }
                 case .accountNotice(let kind, let timeMs):
                     noteAccountChange(kind: kind, timeMs: timeMs)
+                case .reportUpdate(let ref, let status, let reportedUsername, _):
+                    noteReportUpdate(ref: ref, status: status, reportedUsername: reportedUsername)
                 case .disconnected:
                     isDrainingQueue = false
                     break

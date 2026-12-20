@@ -168,7 +168,8 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$`,
            (SELECT count(*) FROM devices d
              WHERE d.account_id = r.reported_account AND NOT d.device_check_marked) AS reported_unmarked_devices,
            (SELECT count(*) FROM report_attachments x WHERE x.report_id = r.id) AS attachment_count,
-           EXISTS (SELECT 1 FROM admin_report_matches m WHERE m.report_id = r.id) AS known_match
+           EXISTS (SELECT 1 FROM admin_report_matches m WHERE m.report_id = r.id) AS known_match,
+           r.reporter_update, r.reporter_update_at
       FROM reports r
       LEFT JOIN accounts a ON a.id = r.reported_account
       LEFT JOIN accounts b ON b.id = r.reporter_account`,

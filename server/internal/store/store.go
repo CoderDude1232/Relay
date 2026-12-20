@@ -516,6 +516,13 @@ CREATE TABLE IF NOT EXISTS group_invites (
     FOREIGN KEY (account_id, device_id) REFERENCES devices(account_id, device_id) ON DELETE CASCADE
 )`,
 		`CREATE INDEX IF NOT EXISTS idx_account_notices_device ON account_notices (account_id, device_id)`,
+		// Report updates ride the same queue (report_updates.go): the report's
+		// reference and the reported username; '' for account notices.
+		`ALTER TABLE account_notices ADD COLUMN IF NOT EXISTS report_ref TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE account_notices ADD COLUMN IF NOT EXISTS detail TEXT NOT NULL DEFAULT ''`,
+		// The last update sent to the reporter, for the panel.
+		`ALTER TABLE reports ADD COLUMN IF NOT EXISTS reporter_update TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE reports ADD COLUMN IF NOT EXISTS reporter_update_at BIGINT NOT NULL DEFAULT 0`,
 		// Chat-list blobs keep only the day they last changed.
 		`UPDATE account_storage SET updated_at = updated_at - (updated_at % 86400000) WHERE updated_at % 86400000 <> 0`,
 		// The legacy forward-QR link tokens went with their routes; device

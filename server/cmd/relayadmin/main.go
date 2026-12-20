@@ -113,7 +113,7 @@ func serve(args []string) error {
 
 	relayd := admin.NewSocketStatus(*socket)
 	panel, err := admin.New(admin.Config{
-		Origin: *origin, Identity: identity, Store: db, Status: relayd, Accounts: relayd, Mail: relayd,
+		Origin: *origin, Identity: identity, Store: db, Status: relayd, Accounts: relayd, Mail: relayd, Reporter: relayd,
 	})
 	if err != nil {
 		return err

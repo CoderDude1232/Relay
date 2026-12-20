@@ -30,6 +30,10 @@ const (
 	ActionPanelStarted = "panel_started"
 	ActionReportViewed = "report_viewed"
 	ActionReportStatus = "report_status"
+	// An update sent to the reporter's Relay chat (reporter_updates.go); a
+	// failure afterwards adds a reporter_update_failed.
+	ActionReporterUpdated      = "reporter_updated"
+	ActionReporterUpdateFailed = "reporter_update_failed"
 	// A report referred to an agency, or a danger to life reported to
 	// police (referrals.go). These entries are the lasting record.
 	ActionReportReferred = "report_referred"

@@ -61,6 +61,20 @@
         {{else if .AttachmentCount}}<p class="muted small">No file in this report matches the <a href="/fingerprints">known-fingerprints list</a>. New entries are checked against it too.</p>
         {{else}}<p class="muted small">This report has no files.</p>{{end}}
       </section>
+      <section id="reporter">
+        <div class="card-head"><h2>Reporter</h2>{{if .ReporterUpdate}}<span class="pill good">Told: {{.ReporterUpdateLabel}}</span>{{end}}</div>
+        {{if not .ReporterAccount}}<p class="muted small">Filed anonymously, so the reporter can't be sent updates or asked anything.</p>
+        {{else}}
+        <p class="muted small">Sends a status line to <code>{{account .ReporterUsername .ReporterAccount}}</code>'s Relay ✓ chat, naming this report as {{.Ref}}. Only the status goes, never what was reported. To ask them something, message them from the Relay Team account.</p>
+        {{if .ReporterUpdate}}<p class="small">Last sent: {{.ReporterUpdateLabel}}, {{time .ReporterUpdateAt}}.</p>{{end}}
+        <form method="post" action="/reports/{{.ID}}/reporter-update" class="row">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit" name="status" value="reviewing" class="small ghost">We're looking into it</button>
+          <button type="submit" name="status" value="actioned" class="small">We've taken action</button>
+          <button type="submit" name="status" value="no_action" class="small ghost">No action taken</button>
+        </form>
+        {{end}}
+      </section>
       <section id="authorities">
         <div class="card-head"><h2>Authorities</h2>{{with $.Referrals}}<span class="pill good">{{len .}} recorded</span>{{end}}</div>
         {{with $.Referrals}}

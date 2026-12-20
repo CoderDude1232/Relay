@@ -321,6 +321,21 @@ Kinds: `passkey_added`, `passkey_removed`, `recovery_key_set`,
 `email_removed`, `email_changed`, `phone_added`, `phone_removed`,
 `two_step_changed`.
 
+### Report updates
+
+The admin panel can tell a report's reporter where it stands: relayadmin calls
+`POST /reports/{id}/update {"status"}` on the admin socket (`reviewing`, `actioned`
+or `no_action`; `404` unknown report, `409` anonymous, since there's nobody to tell).
+relayd queues a `ReportUpdate{report_ref, status, reported_username, time_ms}`
+(relay.proto) for every device of the reporter in `account_notices` (with
+`report_ref`, the first 8 hex digits of the report id upper-cased, and the reported
+username in `detail`) and delivers it like an account notice: at once to connected
+devices, after `QueueEmpty` to the rest, deleted once sent or after 30 days. It
+carries no report content. The last update is kept on the report
+(`reporter_update`, `reporter_update_at`) for the panel. The app shows it in the
+Relay ✓ chat (the Relay Team's end-to-end encrypted chat), where it also confirms
+each non-anonymous report when it's sent.
+
 ### Account password on the wire
 
 Clients never send the account password (the PIN), only keys derived from it.

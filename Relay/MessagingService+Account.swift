@@ -130,5 +130,7 @@ extension MessagingService {
         }
         try await apiClient.reportAccount(accountId, reason: reason, details: details, messages: messages,
                                           attachments: attachments, anonymous: anonymous)
+        // Anonymous reports can't be followed up, so there's nothing to expect.
+        if !anonymous { noteReportSent(aboutAccount: accountId) }
     }
 }

@@ -36,14 +36,16 @@ type harness struct {
 	status   *fakeStatus
 	accounts *fakeAccounts
 	mail     *fakeMail
+	reporter *fakeReporter
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{t: t, store: newMemStore(), clock: &clock{t: time.Now()}, status: &fakeStatus{}, accounts: &fakeAccounts{}, mail: &fakeMail{}}
+	h := &harness{t: t, store: newMemStore(), clock: &clock{t: time.Now()}, status: &fakeStatus{}, accounts: &fakeAccounts{}, mail: &fakeMail{}, reporter: &fakeReporter{}}
+	h.reporter.store = h.store
 	h.accounts.store = h.store
 	panel, err := New(Config{
-		Origin: testOrigin, Identity: headerIdentity{}, Store: h.store, Accounts: h.accounts, Mail: h.mail,
+		Origin: testOrigin, Identity: headerIdentity{}, Store: h.store, Accounts: h.accounts, Mail: h.mail, Reporter: h.reporter,
 		Status: statusFunc(func() StatusSource { return *h.status }), Now: h.clock.now,
 	})
 	if err != nil {

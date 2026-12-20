@@ -591,3 +591,29 @@ func (m *memStore) RemoveKnownHash(_ context.Context, id int64) error {
 	}
 	return errNotFound
 }
+
+// fakeReporter stands in for relayd's report updates, recording them on the
+// fake store's report like relayd does.
+type fakeReporter struct {
+	mu    sync.Mutex
+	sent  []string // "reportID:status"
+	fail  bool
+	store *memStore
+}
+
+func (f *fakeReporter) UpdateReporter(_ context.Context, reportID, status string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return errors.New("relayd down")
+	}
+	f.sent = append(f.sent, reportID+":"+status)
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	for i := range f.store.reports {
+		if f.store.reports[i].ID == reportID {
+			f.store.reports[i].ReporterUpdate, f.store.reports[i].ReporterUpdateAt = status, 1
+		}
+	}
+	return nil
+}

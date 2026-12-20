@@ -138,6 +138,10 @@ type Report struct {
 	ReportedUnmarkedDevices int64
 	// KnownMatch: a reported file matches the known-fingerprints list.
 	KnownMatch bool
+	// ReporterUpdate is the last update sent to the reporter (reviewing,
+	// actioned, no_action; "" for none), at ReporterUpdateAt (unix ms).
+	ReporterUpdate   string
+	ReporterUpdateAt int64
 }
 
 // ReportedDeleted is whether the reported account no longer exists.
@@ -416,13 +420,13 @@ func (d *DB) SignupsByDay(ctx context.Context) (map[int64]int64, error) {
 
 const reportColumns = `id, reason, status, created_at, reported_account, reported_username,
 	reporter_account, reporter_username, reported_30d, details_chars, message_count, reported_suspended_at,
-	reported_ban_pending_at, reported_unmarked_devices, attachment_count, known_match`
+	reported_ban_pending_at, reported_unmarked_devices, attachment_count, known_match, reporter_update, reporter_update_at`
 
 func scanReport(row pgx.Row) (*Report, error) {
 	var r Report
 	err := row.Scan(&r.ID, &r.Reason, &r.Status, &r.CreatedAt, &r.ReportedAccount, &r.ReportedUsername,
 		&r.ReporterAccount, &r.ReporterUsername, &r.Reported30d, &r.DetailsChars, &r.MessageCount, &r.ReportedSuspendedAt,
-		&r.ReportedBanPendingAt, &r.ReportedUnmarkedDevices, &r.AttachmentCount, &r.KnownMatch)
+		&r.ReportedBanPendingAt, &r.ReportedUnmarkedDevices, &r.AttachmentCount, &r.KnownMatch, &r.ReporterUpdate, &r.ReporterUpdateAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}

@@ -109,7 +109,25 @@ message ServerFrame {
     // briefly had access to can't quietly add a way back in. Not end-to-end
     // encrypted: the relay made the change.
     AccountNotice account_notice = 6;
+    // An update from the Relay team on a report this account filed (set in
+    // the admin panel). Stored for offline devices like AccountNotice. Not
+    // end-to-end encrypted: the relay holds the report anyway. It carries no
+    // report content, only which report and where it stands.
+    ReportUpdate report_update = 7;
   }
+}
+
+message ReportUpdate {
+  // The report's reference: the first 8 hex digits of its id, upper case.
+  string report_ref = 1;
+  // reviewing, actioned or no_action. Clients show a generic update for
+  // statuses they don't know.
+  string status = 2;
+  // The reported account's username when the update was sent; "" if it has
+  // none (or was deleted).
+  string reported_username = 3;
+  // When the update was sent (relay clock, ms).
+  int64 time_ms = 4;
 }
 
 message AccountNotice {
