@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/relayapp/relay-server/internal/oprf"
+	"github.com/relayapp/relay-server/internal/store"
 )
 
 func uniqueUsername(prefix string) string {
@@ -291,11 +292,19 @@ func TestReportAttachments(t *testing.T) {
 		"reportedAccount": hal.accountID, "reason": "terrorism", "messages": []string{"(video)"},
 		"attachments": []map[string]any{{"message": 0, "contentType": "video/mp4", "size": 3000, "sha256": sum}},
 	}, http.StatusNoContent, nil)
+	// With MD5 and a photo's PDQ hash, for the known-fingerprints list.
+	env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
+		"reportedAccount": hal.accountID, "reason": "terrorism", "messages": []string{"(photo)"},
+		"attachments": []map[string]any{{"message": 0, "contentType": "image/jpeg", "size": 3000, "sha256": sum,
+			"md5": "0123456789abcdef0123456789abcdef", "pdq": sum}},
+	}, http.StatusNoContent, nil)
 	// Malformed ones are refused.
 	for _, bad := range []map[string]any{
 		{"message": 5, "contentType": "image/jpeg", "size": 1},
 		{"contentType": "not a type", "size": 1},
 		{"contentType": "image/jpeg", "size": 1, "sha256": "xyz"},
+		{"contentType": "image/jpeg", "size": 1, "md5": sum},
+		{"contentType": "image/jpeg", "size": 1, "pdq": "0123456789abcdef0123456789abcdef"},
 	} {
 		env.doJSON("POST", "/v1/reports", fay.authUser(), fay.password, map[string]any{
 			"reportedAccount": gus.accountID, "reason": "spam", "messages": []string{"x"},
@@ -313,6 +322,19 @@ func TestReportAttachments(t *testing.T) {
 	described, err := env.api.store.ReportAttachments(reports[1].ID)
 	if err != nil || len(described) != 1 || described[0].Data != nil || described[0].Size != 3000 {
 		t.Fatalf("child-safety attachments = %+v, %v", described, err)
+	}
+	againstHal, err := env.api.store.ReportsAgainst(hal.accountID)
+	if err != nil || len(againstHal) != 2 {
+		t.Fatalf("reports against hal = %+v, %v", againstHal, err)
+	}
+	var withHashes []store.ReportAttachment
+	for _, r := range againstHal {
+		if a, _ := env.api.store.ReportAttachments(r.ID); len(a) == 1 && a[0].PDQ != "" {
+			withHashes = a
+		}
+	}
+	if len(withHashes) != 1 || withHashes[0].PDQ != sum || withHashes[0].MD5 != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("fingerprints not stored: %+v", withHashes)
 	}
 }
 

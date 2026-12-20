@@ -112,6 +112,22 @@ type reportData struct {
 	Summary        string
 	Referrals      []AuditEntry
 	ReferralsErr   bool
+
+	// Files matching the known-fingerprints list (fingerprints.go).
+	Matches    []HashMatch
+	MatchesErr bool
+	Categories map[string]string
+}
+
+// MatchesFor is the matches of one attachment, for its row.
+func (d reportData) MatchesFor(idx int) []HashMatch {
+	var out []HashMatch
+	for _, m := range d.Matches {
+		if m.Index == idx {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // loadReport reads the report named in the path, answering 404 itself.

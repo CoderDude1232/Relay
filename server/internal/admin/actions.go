@@ -43,12 +43,25 @@ func actionAllowed(rep *Report, action string) bool {
 	case "unsuspend":
 		return rep.ReportedSuspendedAt != 0
 	case "delete":
-		return true
+		// Deleting would free the phone, email and number for a new
+		// account; for these reasons only a ban is offered.
+		// ("Delete now" on a ban under way is fine: they're blocked already.)
+		return !banOnlyReason(rep.Reason) || rep.ReportedBanPendingAt != 0
 	case "ban", "block_devices", "unblock_devices":
 		return rep.ReportedBanPendingAt == 0
 	}
 	return false
 }
+
+// banOnlyReason: a report reason whose account can be banned but not just
+// deleted. Suspending for one of these blocks the account's devices too
+// (relayd's blocksDevicesOnSuspend).
+func banOnlyReason(reason string) bool {
+	return reason == "child_safety" || reason == "terrorism"
+}
+
+// BanOnly is banOnlyReason for the report page.
+func (r *Report) BanOnly() bool { return banOnlyReason(r.Reason) }
 
 type actionBeginRequest struct {
 	Action  string   `json:"action"`

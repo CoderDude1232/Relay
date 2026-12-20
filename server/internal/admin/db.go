@@ -43,6 +43,17 @@ type Store interface {
 	// ReportReferrals lists the audit entries recording a report's referrals
 	// and danger-to-life calls, oldest first.
 	ReportReferrals(ctx context.Context, reportID string) ([]AuditEntry, error)
+	// ReportMatches lists the report's files that match the known list.
+	ReportMatches(ctx context.Context, reportID string) ([]HashMatch, error)
+
+	// The known-fingerprints list (fingerprints.go). KnownHashes lists
+	// entries newest first (removed ones instead with removed) and counts
+	// the active ones; AddKnownHashes skips ones already on it and returns
+	// how many it added.
+	KnownHashes(ctx context.Context, query string, removed bool, limit int) ([]KnownHash, int64, error)
+	KnownHash(ctx context.Context, id int64) (*KnownHash, error)
+	AddKnownHashes(ctx context.Context, entries []KnownHash) (int, error)
+	RemoveKnownHash(ctx context.Context, id int64) error
 
 	// Appeals lists banned iPhones' review requests newest first; status ""
 	// means all of them.
@@ -117,6 +128,8 @@ type Report struct {
 	// none); ReportedUnmarkedDevices counts its devices not yet marked.
 	ReportedBanPendingAt    int64
 	ReportedUnmarkedDevices int64
+	// KnownMatch: a reported file matches the known-fingerprints list.
+	KnownMatch bool
 }
 
 // ReportedDeleted is whether the reported account no longer exists.
@@ -137,6 +150,8 @@ type ReportAttachment struct {
 	ContentType  string
 	Size         int64
 	SHA256       string
+	MD5          string
+	PDQ          string
 	Filename     string
 	HasFile      bool
 }
@@ -391,13 +406,13 @@ func (d *DB) SignupsByDay(ctx context.Context) (map[int64]int64, error) {
 
 const reportColumns = `id, reason, status, created_at, reported_account, reported_username,
 	reporter_account, reporter_username, reported_30d, details_chars, message_count, reported_suspended_at,
-	reported_ban_pending_at, reported_unmarked_devices, attachment_count`
+	reported_ban_pending_at, reported_unmarked_devices, attachment_count, known_match`
 
 func scanReport(row pgx.Row) (*Report, error) {
 	var r Report
 	err := row.Scan(&r.ID, &r.Reason, &r.Status, &r.CreatedAt, &r.ReportedAccount, &r.ReportedUsername,
 		&r.ReporterAccount, &r.ReporterUsername, &r.Reported30d, &r.DetailsChars, &r.MessageCount, &r.ReportedSuspendedAt,
-		&r.ReportedBanPendingAt, &r.ReportedUnmarkedDevices, &r.AttachmentCount)
+		&r.ReportedBanPendingAt, &r.ReportedUnmarkedDevices, &r.AttachmentCount, &r.KnownMatch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}
@@ -409,7 +424,7 @@ func scanReport(row pgx.Row) (*Report, error) {
 
 func (d *DB) Reports(ctx context.Context, status string, limit int) ([]Report, error) {
 	rows, err := d.pool.Query(ctx, `SELECT `+reportColumns+` FROM admin_reports
-		WHERE $1 = '' OR status = $1 ORDER BY created_at DESC, id LIMIT $2`, status, limit)
+		WHERE $1 = '' OR status = $1 ORDER BY known_match DESC, created_at DESC, id LIMIT $2`, status, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -442,7 +457,7 @@ func (d *DB) ReportContent(ctx context.Context, id string) (*ReportContent, erro
 	if err := json.Unmarshal([]byte(messages), &c.Messages); err != nil {
 		return nil, err
 	}
-	rows, err := d.pool.Query(ctx, `SELECT idx, message_index, content_type, size, sha256, filename, has_file
+	rows, err := d.pool.Query(ctx, `SELECT idx, message_index, content_type, size, sha256, md5, pdq, filename, has_file
 		FROM admin_report_attachments WHERE report_id = $1 ORDER BY idx`, id)
 	if err != nil {
 		return nil, err
@@ -450,7 +465,7 @@ func (d *DB) ReportContent(ctx context.Context, id string) (*ReportContent, erro
 	defer rows.Close()
 	for rows.Next() {
 		var a ReportAttachment
-		if err := rows.Scan(&a.Index, &a.MessageIndex, &a.ContentType, &a.Size, &a.SHA256, &a.Filename, &a.HasFile); err != nil {
+		if err := rows.Scan(&a.Index, &a.MessageIndex, &a.ContentType, &a.Size, &a.SHA256, &a.MD5, &a.PDQ, &a.Filename, &a.HasFile); err != nil {
 			return nil, err
 		}
 		c.Attachments = append(c.Attachments, a)

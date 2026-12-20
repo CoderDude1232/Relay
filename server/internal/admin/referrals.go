@@ -146,7 +146,13 @@ func (s *Server) handleReportReferral(w http.ResponseWriter, r *http.Request) {
 func (s *Server) fillAuthorities(ctx context.Context, d *reportData) {
 	d.Agencies = referralAgencies(d.Report.Reason)
 	d.DangerAgencies = dangerAgencies
-	d.Urgent = urgentReason(d.Report.Reason)
+	d.Urgent = urgentReason(d.Report.Reason) || d.Report.KnownMatch
+	d.Categories = hashCategories
+	if matches, err := s.store.ReportMatches(ctx, d.Report.ID); err == nil {
+		d.Matches = matches
+	} else {
+		d.MatchesErr = true
+	}
 	d.Summary = referralSummary(d.Report, d.Content, len(d.Devices))
 	if entries, err := s.store.ReportReferrals(ctx, d.Report.ID); err == nil {
 		d.Referrals = entries
@@ -196,6 +202,12 @@ func attachmentLine(a ReportAttachment) string {
 	line += ", " + formatBytes(a.Size)
 	if a.SHA256 != "" {
 		line += ", SHA-256 " + a.SHA256
+	}
+	if a.MD5 != "" {
+		line += ", MD5 " + a.MD5
+	}
+	if a.PDQ != "" {
+		line += ", PDQ " + a.PDQ
 	}
 	if !a.HasFile {
 		line += " (Relay holds no copy)"

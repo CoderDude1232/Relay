@@ -254,3 +254,74 @@ func TestUnblockDevices(t *testing.T) {
 		t.Fatalf("unblocking an unblocked device = %d", rec.Code)
 	}
 }
+
+func (env *testEnv) adminSuspend(accountID, rule string) (int, []byte) {
+	env.t.Helper()
+	body, _ := json.Marshal(map[string]string{"rule": rule})
+	rec := httptest.NewRecorder()
+	env.api.AdminHandler(time.Now()).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/accounts/"+accountID+"/suspend", bytes.NewReader(body)))
+	return rec.Code, rec.Body.Bytes()
+}
+
+// Suspending for child safety or terrorism also blocks the account's
+// phones, so they can't make a new account while it's looked into; other
+// rules leave the phones alone.
+func TestChildSafetySuspensionBlocksDevices(t *testing.T) {
+	env := newTestEnv(t)
+	dc := &fakeDeviceCheck{bits: map[string]bool{}}
+	env.api.SetDeviceCheck(dc, false)
+
+	env.withDevice("phone-cs")
+	ivan := env.registerAs(uniqueUsername("cs"), "password-ivan")
+	env.doJSON("GET", "/v1/keys/count", ivan.authUser(), ivan.password, nil, http.StatusOK, nil)
+	code, body := env.adminSuspend(ivan.accountID, "child_safety")
+	var res DeviceBlockResult
+	if code != http.StatusOK || json.Unmarshal(body, &res) != nil || res.Marked != 1 || res.Pending != 0 {
+		t.Fatalf("suspend = %d %s", code, body)
+	}
+	if !dc.banned("phone-cs") {
+		t.Fatal("the phone wasn't marked")
+	}
+	dev, err := env.api.store.DeviceByID(ivan.accountID, 1)
+	if err != nil || !dev.Suspended || !dev.DeviceBlocked {
+		t.Fatalf("device = %+v, %v", dev, err)
+	}
+	var e struct {
+		Error string `json:"error"`
+	}
+	env.doJSON("POST", "/v1/accounts", "", "", map[string]string{"username": uniqueUsername("again"), "password": "password-again"},
+		http.StatusForbidden, &e)
+	if e.Error != errDeviceNotAllowed {
+		t.Fatalf("new account on the phone: %q", e.Error)
+	}
+	// Unsuspending leaves the phone blocked.
+	rec := httptest.NewRecorder()
+	env.api.AdminHandler(time.Now()).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/accounts/"+ivan.accountID+"/unsuspend", nil))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("unsuspend = %d", rec.Code)
+	}
+	env.doJSON("GET", "/v1/keys/count", ivan.authUser(), ivan.password, nil, http.StatusForbidden, nil)
+
+	// A terrorism suspension without a token: refused now, marked later.
+	env.header = nil
+	judy := env.registerAs(uniqueUsername("tr"), "password-judy")
+	code, body = env.adminSuspend(judy.accountID, "terrorism")
+	if code != http.StatusOK || json.Unmarshal(body, &res) != nil || res.Pending != 1 {
+		t.Fatalf("suspend = %d %s", code, body)
+	}
+
+	// Spam: suspended, phone untouched.
+	env.withDevice("phone-sp")
+	kim := env.registerAs(uniqueUsername("sp"), "password-kim")
+	env.doJSON("GET", "/v1/keys/count", kim.authUser(), kim.password, nil, http.StatusOK, nil)
+	if code, body := env.adminSuspend(kim.accountID, "spam"); code != http.StatusNoContent {
+		t.Fatalf("suspend = %d %s", code, body)
+	}
+	if dc.banned("phone-sp") {
+		t.Fatal("a spam suspension marked the phone")
+	}
+	dev, err = env.api.store.DeviceByID(kim.accountID, 1)
+	if err != nil || !dev.Suspended || dev.DeviceBlocked {
+		t.Fatalf("device = %+v, %v", dev, err)
+	}
+}

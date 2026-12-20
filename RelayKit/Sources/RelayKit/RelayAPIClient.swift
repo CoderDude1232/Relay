@@ -985,14 +985,23 @@ public struct RelayAPIClient: Sendable {
         public let size: Int64
         /// Lowercase hex, nil when the file isn't on the device.
         public let sha256: String?
+        /// MD5 of the same bytes (lowercase hex), the other exact
+        /// fingerprint hash lists use (NCMEC's among them).
+        public let md5: String?
+        /// PDQ perceptual hash of a photo (64 hex digits), which also
+        /// matches resized or recompressed copies; nil for other files.
+        public let pdq: String?
         public let filename: String?
         public let data: Data?
 
-        public init(message: Int?, contentType: String, size: Int64, sha256: String?, filename: String?, data: Data?) {
+        public init(message: Int?, contentType: String, size: Int64, sha256: String?, md5: String? = nil,
+                    pdq: String? = nil, filename: String?, data: Data?) {
             self.message = message
             self.contentType = contentType
             self.size = size
             self.sha256 = sha256
+            self.md5 = md5
+            self.pdq = pdq
             self.filename = filename
             self.data = data
         }

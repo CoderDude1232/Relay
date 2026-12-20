@@ -34,6 +34,12 @@ const (
 	// police (referrals.go). These entries are the lasting record.
 	ActionReportReferred = "report_referred"
 	ActionDangerReported = "danger_to_life_reported"
+	// The known-fingerprints list (fingerprints.go): written before the
+	// change; a failure afterwards adds a fingerprint_change_failed.
+	ActionFingerprintAdded     = "fingerprint_added"
+	ActionFingerprintsImported = "fingerprints_imported"
+	ActionFingerprintRemoved   = "fingerprint_removed"
+	ActionFingerprintFailed    = "fingerprint_change_failed"
 	// Account actions (stage 3): written after the passkey tap and before
 	// relayd is asked; a failure afterwards adds an account_action_failed.
 	ActionAccountSuspended   = "account_suspended"

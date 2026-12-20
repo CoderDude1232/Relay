@@ -81,11 +81,7 @@ func (s *SocketStatus) BlockDevices(ctx context.Context, accountID string, devic
 		if err := json.Unmarshal(body, &res); err != nil {
 			return "", fmt.Errorf("relayd block-devices: %w", err)
 		}
-		note := fmt.Sprintf("%d marked with Apple", res.Marked)
-		if res.Pending > 0 {
-			note += fmt.Sprintf(", %d refused now and marked when it next connects", res.Pending)
-		}
-		return note, nil
+		return blockNote(res), nil
 	case http.StatusNotFound:
 		return "", errNotFound
 	default:
@@ -182,6 +178,14 @@ func appealNote(action string, res api.AppealResult) string {
 	}
 }
 
+func blockNote(res api.DeviceBlockResult) string {
+	note := fmt.Sprintf("%d marked with Apple", res.Marked)
+	if res.Pending > 0 {
+		note += fmt.Sprintf(", %d refused now and marked when it next connects", res.Pending)
+	}
+	return note
+}
+
 func banNote(res api.BanResult) string {
 	switch {
 	case res.Deleted:
@@ -215,8 +219,15 @@ func (s *SocketStatus) AccountAction(ctx context.Context, accountID, action, rul
 	switch resp.StatusCode {
 	case http.StatusNoContent:
 		return "", nil
-	case http.StatusOK: // a ban
-		var res api.BanResult
+	case http.StatusOK:
+		if action == "suspend" { // a child-safety or terrorism rule blocks its devices too
+			var res api.DeviceBlockResult
+			if err := json.Unmarshal(body, &res); err != nil {
+				return "", fmt.Errorf("relayd %s: %w", action, err)
+			}
+			return "devices blocked: " + blockNote(res), nil
+		}
+		var res api.BanResult // a ban
 		if err := json.Unmarshal(body, &res); err != nil {
 			return "", fmt.Errorf("relayd %s: %w", action, err)
 		}

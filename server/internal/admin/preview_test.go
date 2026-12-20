@@ -48,15 +48,23 @@ func TestWritePreview(t *testing.T) {
 	h.store.reports[0].Reason = "child_safety"
 	h.store.content[reportID] = ReportContent{Details: "keeps saying", Messages: []string{"<b>secret message</b>", "(photo)"},
 		Attachments: []ReportAttachment{{Index: 0, MessageIndex: 1, ContentType: "image/jpeg", Size: 284113,
-			SHA256: strings.Repeat("3f", 32)}}}
+			SHA256: strings.Repeat("3f", 32), MD5: roseMD5, PDQ: flipBits(rosePDQ, 9)}}}
+	h.store.reports[0].AttachmentCount = 1
+	h.store.known = []KnownHash{
+		{ID: 1, Kind: "pdq", Value: rosePDQ, Category: "test", Source: "manual", Note: "Flower photo", AddedBy: admin1, AddedAt: 1797590000000},
+		{ID: 2, Kind: "md5", Value: strings.Repeat("9c", 16), Category: "child_safety", Source: "NCMEC", AddedBy: admin1, AddedAt: 1797500000000},
+	}
 	h.store.mu.Unlock()
 	b.postForm("/reports/"+reportID+"/referral", url.Values{"csrf": {b.csrf("/reports/" + reportID)},
 		"kind": {"refer"}, "agency": {"ncmec"}, "reference": {"CT-0001"}})
 	_, report = b.do(http.MethodGet, "/reports/"+reportID, nil, "")
 	_, appeals := b.do(http.MethodGet, "/appeals?status=all", nil, "")
+	_, fingerprints := b.do(http.MethodGet, "/fingerprints", nil, "")
+	_, reports = b.do(http.MethodGet, "/reports", nil, "")
 	_, content := b.postForm("/reports/"+reportID+"/content", url.Values{"csrf": {b.csrf("/reports/" + reportID)}})
 	for name, page := range map[string]string{"dashboard.html": dash, "login.html": login, "enroll.html": enroll,
-		"reports.html": reports, "report.html": report, "report-content.html": content, "appeals.html": appeals} {
+		"reports.html": reports, "report.html": report, "report-content.html": content, "appeals.html": appeals,
+		"fingerprints.html": fingerprints} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(inline(page)), 0o644); err != nil {
 			t.Fatal(err)
 		}

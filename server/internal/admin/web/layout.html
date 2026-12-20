@@ -12,6 +12,7 @@
   <nav aria-label="Sections">
     <a href="/"{{if eq .Page "health"}} aria-current="page"{{end}}>Health</a>
     <a href="/reports"{{if eq .Page "reports"}} aria-current="page"{{end}}>Reports{{if .OpenReports}} <span class="badge">{{.OpenReports}}</span>{{end}}</a>
+    <a href="/fingerprints"{{if eq .Page "fingerprints"}} aria-current="page"{{end}}>Fingerprints</a>
     <a href="/appeals"{{if eq .Page "appeals"}} aria-current="page"{{end}}>Appeals{{if .OpenAppeals}} <span class="badge">{{.OpenAppeals}}</span>{{end}}</a>
   </nav>
   <form method="post" action="/logout" class="who">

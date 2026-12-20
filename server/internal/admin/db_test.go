@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -166,4 +167,86 @@ func TestDB(t *testing.T) {
 		t.Fatalf("decided appeal kept its token: %+v", got)
 	}
 	_, _ = db.pool.Exec(ctx, `DELETE FROM device_appeals WHERE id = $1`, appeal)
+}
+
+// The known-fingerprints list against real Postgres: the matching view, its
+// PDQ distance, and old reports flagged when an entry is added later.
+func TestDBFingerprints(t *testing.T) {
+	dsn := os.Getenv("RELAY_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set RELAY_TEST_DSN to run Postgres-backed admin tests")
+	}
+	st, err := store.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	db, err := OpenDB(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.pool.Exec(ctx, "DELETE FROM known_hashes"); err != nil {
+		t.Fatal(err)
+	}
+	near := flipBits(rosePDQ, 10)
+	id, err := st.CreateReport("7c2e1b8d-aaaa-4bbb-8ccc-dddd0000eeee", "5b1f0a9e-1111-4222-8333-944455556666", "child_safety", "", "[]",
+		store.ReportAttachment{MessageIndex: -1, ContentType: "image/jpeg", Size: 10, SHA256: strings.Repeat("ab", 32), MD5: roseMD5, PDQ: near},
+		store.ReportAttachment{MessageIndex: -1, ContentType: "image/jpeg", Size: 10, PDQ: flipBits(rosePDQ, 40)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.pool.Exec(ctx, "DELETE FROM reports WHERE id = $1", id)
+	if rep, err := db.Report(ctx, id); err != nil || rep.KnownMatch {
+		t.Fatalf("before = %+v, %v", rep, err)
+	}
+
+	added, err := db.AddKnownHashes(ctx, []KnownHash{
+		{Kind: "pdq", Value: rosePDQ, Category: "test", Source: "manual", Note: "rose", AddedBy: "owner@example.com"},
+		{Kind: "md5", Value: roseMD5, Category: "test", AddedBy: "owner@example.com"},
+		{Kind: "pdq", Value: rosePDQ, Category: "test", AddedBy: "owner@example.com"}, // duplicate
+	})
+	if err != nil || added != 2 {
+		t.Fatalf("added = %d, %v", added, err)
+	}
+	rep, err := db.Report(ctx, id)
+	if err != nil || !rep.KnownMatch {
+		t.Fatalf("after = %+v, %v", rep, err)
+	}
+	matches, err := db.ReportMatches(ctx, id)
+	if err != nil || len(matches) != 2 {
+		t.Fatalf("matches = %+v, %v", matches, err)
+	}
+	for _, m := range matches {
+		if m.Index != 0 || (m.Kind == "pdq" && (m.Distance != 10 || m.Note != "rose")) || (m.Kind == "md5" && m.Distance != 0) {
+			t.Fatalf("match = %+v", m)
+		}
+	}
+	list, total, err := db.KnownHashes(ctx, "f139", false, 10)
+	if err != nil || total != 2 || len(list) != 1 || list[0].Kind != "pdq" {
+		t.Fatalf("list = %+v, %d, %v", list, total, err)
+	}
+	for _, k := range list {
+		if err := db.RemoveKnownHash(ctx, k.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.RemoveKnownHash(ctx, k.ID); err != errNotFound {
+			t.Fatalf("second remove = %v", err)
+		}
+	}
+	if matches, _ := db.ReportMatches(ctx, id); len(matches) != 1 || matches[0].Kind != "md5" {
+		t.Fatalf("after removing the PDQ entry = %+v", matches)
+	}
+	// A removed entry can be added again.
+	if added, err := db.AddKnownHashes(ctx, []KnownHash{{Kind: "pdq", Value: rosePDQ, Category: "test", AddedBy: "x"}}); err != nil || added != 1 {
+		t.Fatalf("re-add = %d, %v", added, err)
+	}
+	// The table refuses a malformed hash.
+	if _, err := db.pool.Exec(ctx, `INSERT INTO known_hashes (kind, value, category, added_by, added_at) VALUES ('md5', $1, 'test', 'x', 0)`, rosePDQ); err == nil {
+		t.Fatal("a 64-digit MD5 was stored")
+	}
+	if _, err := db.pool.Exec(ctx, "DELETE FROM known_hashes"); err != nil {
+		t.Fatal(err)
+	}
 }

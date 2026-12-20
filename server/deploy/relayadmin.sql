@@ -48,3 +48,11 @@ GRANT SELECT ON admin_report_devices TO relayadmin;
 -- Attachments forwarded with reports: descriptions, and the copies kept
 -- (never for child-safety reports). Read only after Show content.
 GRANT SELECT ON admin_report_attachments, admin_report_attachment_data TO relayadmin;
+
+-- Known fingerprints of child abuse and terrorist material: the list itself
+-- (add, and remove by setting removed_at; rows are never deleted) and which
+-- reported files match it. Every change is in the audit log too.
+GRANT SELECT, INSERT ON known_hashes TO relayadmin;
+GRANT UPDATE (removed_at) ON known_hashes TO relayadmin;
+GRANT USAGE ON SEQUENCE known_hashes_id_seq TO relayadmin;
+GRANT SELECT ON admin_report_matches TO relayadmin;

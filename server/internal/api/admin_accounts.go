@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
-	"time"
 
 	"github.com/relayapp/relay-server/internal/store"
 )
@@ -67,16 +66,7 @@ func adminRule(r *http.Request) string {
 var adminAccountIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 func (s *Server) mountAdminAccountRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /accounts/{id}/suspend", s.adminAccountRule(func(ctx context.Context, id, rule string) error {
-		if err := s.store.SetAccountSuspended(id, time.Now().UnixMilli()); err != nil {
-			return err
-		}
-		if err := s.store.SetRestrictionRule(id, rule); err != nil {
-			return err
-		}
-		s.hub.DisconnectAccount(id, errAccountSuspended)
-		return nil
-	}))
+	mux.HandleFunc("POST /accounts/{id}/suspend", s.handleAdminSuspend)
 	mux.HandleFunc("POST /accounts/{id}/unsuspend", s.adminAccount(func(ctx context.Context, id string) error {
 		return s.store.SetAccountSuspended(id, 0)
 	}))
@@ -86,14 +76,6 @@ func (s *Server) mountAdminAccountRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /accounts/{id}/unblock-devices", s.handleAdminUnblockDevices)
 	mux.HandleFunc("POST /appeals/{id}/approve", s.handleAdminAppeal(true))
 	mux.HandleFunc("POST /appeals/{id}/decline", s.handleAdminAppeal(false))
-}
-
-// adminAccountRule is adminAccount for an action that names the rule broken.
-func (s *Server) adminAccountRule(act func(ctx context.Context, id, rule string) error) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		rule := adminRule(r)
-		s.adminAccount(func(ctx context.Context, id string) error { return act(ctx, id, rule) })(w, r)
-	}
 }
 
 func (s *Server) adminAccount(act func(ctx context.Context, id string) error) http.HandlerFunc {

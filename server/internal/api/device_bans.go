@@ -227,10 +227,7 @@ func (s *Server) handleAdminBlockDevices(w http.ResponseWriter, r *http.Request)
 		httpError(w, http.StatusBadRequest, "devices required")
 		return
 	}
-	devices, err := s.store.BeginDeviceBlock(id, req.Devices)
-	if err == nil && validReportReasons[req.Rule] {
-		err = s.store.SetDeviceBlockRule(id, req.Devices, req.Rule)
-	}
+	res, err := s.blockDevices(r.Context(), id, req.Devices, req.Rule)
 	if errors.Is(err, store.ErrNotFound) {
 		httpError(w, http.StatusNotFound, "no such devices")
 		return
@@ -238,6 +235,20 @@ func (s *Server) handleAdminBlockDevices(w http.ResponseWriter, r *http.Request)
 		slog.Error("admin socket: blocking devices failed", "err", privlog.Error(err))
 		httpError(w, http.StatusInternalServerError, "failed")
 		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(res)
+}
+
+// blockDevices blocks some of an account's devices (refused from now on,
+// marked with Apple when they can be) with the rule they broke.
+func (s *Server) blockDevices(ctx context.Context, id string, deviceIDs []uint32, rule string) (DeviceBlockResult, error) {
+	devices, err := s.store.BeginDeviceBlock(id, deviceIDs)
+	if err == nil && validReportReasons[rule] {
+		err = s.store.SetDeviceBlockRule(id, deviceIDs, rule)
+	}
+	if err != nil {
+		return DeviceBlockResult{}, err
 	}
 	var res DeviceBlockResult
 	for _, d := range devices {
@@ -247,8 +258,8 @@ func (s *Server) handleAdminBlockDevices(w http.ResponseWriter, r *http.Request)
 			continue
 		}
 		if s.deviceCheck != nil && d.Token != "" {
-			ctx, cancel := context.WithTimeout(r.Context(), deviceCheckTimeout)
-			err := s.deviceCheck.SetBanned(ctx, d.Token, true)
+			cctx, cancel := context.WithTimeout(ctx, deviceCheckTimeout)
+			err := s.deviceCheck.SetBanned(cctx, d.Token, true)
 			cancel()
 			if err == nil {
 				if _, err := s.store.MarkDeviceBanned(id, d.DeviceID); err == nil {
@@ -259,8 +270,64 @@ func (s *Server) handleAdminBlockDevices(w http.ResponseWriter, r *http.Request)
 		}
 		res.Pending++
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(res)
+	return res, nil
+}
+
+// blocksDevicesOnSuspend: suspending for one of these rules also blocks
+// every device of the account, so a new account can't be made on them while
+// the report is looked at. Unsuspending leaves them blocked; the panel
+// unblocks them separately if the report was wrong.
+var blocksDevicesOnSuspend = map[string]bool{"child_safety": true, "terrorism": true}
+
+// suspendAccount suspends an account with the rule it broke, and for a
+// child-safety or terrorism rule blocks its devices too (nil result if not).
+func (s *Server) suspendAccount(ctx context.Context, id, rule string) (*DeviceBlockResult, error) {
+	if err := s.store.SetAccountSuspended(id, time.Now().UnixMilli()); err != nil {
+		return nil, err
+	}
+	if err := s.store.SetRestrictionRule(id, rule); err != nil {
+		return nil, err
+	}
+	s.hub.DisconnectAccount(id, errAccountSuspended)
+	if !blocksDevicesOnSuspend[rule] {
+		return nil, nil
+	}
+	devices, err := s.store.ListDevices(id)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uint32, 0, len(devices))
+	for _, d := range devices {
+		ids = append(ids, d.DeviceID)
+	}
+	if len(ids) == 0 {
+		return &DeviceBlockResult{}, nil
+	}
+	res, err := s.blockDevices(ctx, id, ids, rule)
+	return &res, err
+}
+
+// handleAdminSuspend: POST /accounts/{id}/suspend {"rule": "..."}. 204, or
+// 200 with a DeviceBlockResult when the rule blocked its devices too.
+func (s *Server) handleAdminSuspend(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !adminAccountIDPattern.MatchString(id) {
+		httpError(w, http.StatusBadRequest, "bad account id")
+		return
+	}
+	res, err := s.suspendAccount(r.Context(), id, adminRule(r))
+	switch {
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrAccountNotFound):
+		httpError(w, http.StatusNotFound, "no such account")
+	case err != nil:
+		slog.Error("admin socket: suspend failed", "err", privlog.Error(err))
+		httpError(w, http.StatusInternalServerError, "failed")
+	case res == nil:
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(res)
+	}
 }
 
 // DeviceUnblockResult is the admin socket's answer to unblocking devices.

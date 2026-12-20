@@ -18,9 +18,17 @@ var templateFuncs = template.FuncMap{
 	"duration": formatDuration,
 	"account":  accountLabel,
 	"reason":   reasonLabel,
-	// attachmentRow pairs an attachment with its report for the template.
-	"attachmentRow": func(reportID string, a ReportAttachment) map[string]any {
-		return map[string]any{"ReportID": reportID, "A": a}
+	"inc":      func(i int) int { return i + 1 },
+	// attachmentRow pairs an attachment with its report page for the
+	// template: its matches on the known list, and what the "add to the
+	// list" forms need.
+	"attachmentRow": func(d reportData, a ReportAttachment) map[string]any {
+		category := "test"
+		if d.Report.Reason == "child_safety" || d.Report.Reason == "terrorism" {
+			category = d.Report.Reason
+		}
+		return map[string]any{"ReportID": d.Report.ID, "A": a, "CSRF": d.CSRF, "Category": category,
+			"Categories": hashCategories, "Matches": d.MatchesFor(a.Index)}
 	},
 }
 

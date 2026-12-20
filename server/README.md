@@ -125,7 +125,13 @@ action named the rule broken (the report's reason, sent by the panel as
 `{"error":"account suspended","rule":"spam"}`, and an authenticated `device
 not allowed` carries the device's block rule, else its account's. Sign-in
 refusals can't: nothing links a banned device to an account any more.
-Unsuspending or unblocking clears the rule. Mail to the account
+Unsuspending or unblocking clears the rule. Suspending with the rule
+`child_safety` or `terrorism` also blocks every device of the account, as
+`block-devices` would (refused now, marked with Apple when it can be), so a
+new account can't be made on them while the report is looked into; the
+admin socket then answers `200` with the `{marked, pending}` result instead
+of `204`. Unsuspending leaves those devices blocked (`unblock-devices` lifts
+it). Mail to the account
 still queues. A sender certificate it already holds keeps working for
 sealed sends until it expires.
 
@@ -389,6 +395,26 @@ and passkey sign-up and rename answer `409 "username already taken"`, and
 `/available` reports `false` (`internal/store/reserved_names.go`; the app applies
 the same rule to display names).
 
+**Blocked usernames.** Names that sexualise children or promote terrorism or
+violent extremism are refused the same way, as if taken, so nobody learns which
+word was caught (`internal/store/name_filter.go`). After the same normalizing,
+a short list of parts is matched anywhere in the name (`pedo`, `jailbait`,
+`alqaeda`, `heilhitler`, …), with a few ordinary words removed first
+(`torpedo`, `pedometer`, `stepped on`). The list is narrow on purpose: a common
+word in it would block real people. The app refuses the same names as display
+names (`RelayCore` `ReservedNames.isBlocked`); the relay never sees those.
+
+**Known fingerprints.** relayadmin keeps a list of hashes of known child abuse and
+terrorist material (`known_hashes`: kind `sha256`, `md5` or `pdq`, the hex value, a
+category `child_safety`, `terrorism` or `test`, source and note; removing one sets
+`removed_at`, rows are never deleted). The `admin_report_matches` view compares every
+reported file's fingerprints with it: SHA-256 and MD5 exactly, PDQ within 31 of 256
+bits (`bit_count` of the XOR, Postgres 14+), so a resized or recompressed copy of a
+photo matches too. `admin_reports.known_match` flags a report with a match, and the
+panel lists those first. Because matching is a query, an entry added later flags
+older reports as well. The app computes PDQ on the reporter's phone
+(`Relay/PDQHash.swift`, following Meta's reference); the relay never sees the files.
+
 **Username reuse cooldown.** Sealed-sender certificates carry the sender's
 username for up to 7 days, so a released name — renamed away from, or freed by
 account deletion — can't be claimed by **another** account for **7 days**
@@ -406,7 +432,7 @@ cooldown ends.
 
 | Method & path | Auth | Request → Response |
 |---|---|---|
-| `POST /v1/reports` | sig | `{reportedAccount, reason, details?, messages?, anonymous?}` → `204`. `reason` ∈ `spam`, `harassment`, `inappropriate`, `impersonation`, `child_safety`, `violence`, `terrorism`, `other`. `attachments` (≤10) describe attachments of those messages: `{message (index into messages), contentType, size, sha256? (hex, of the original file), filename?, data? (base64 copy, ≤2 MiB each, ≤4 MiB in all)}`; a `child_safety` or `terrorism` report may describe attachments but never carry `data` (`400`), so the relay never holds suspected abuse or terrorist material. Copies go in `report_attachments` (deleted with the report); the panel shows them only to a session that opened the report's content. The body may be up to 6 MiB. `anonymous: true` stores the report with an empty `reporter_account`, so nobody reading reports can see who sent it (the daily cap still counts it, in memory only), and it isn't deleted with the reporter's account. `details` ≤2000 chars; `messages` ≤10 entries of ≤4000 chars each — plaintext messages the reporter **explicitly chose to forward** (the only way message content ever reaches the relay). `400` bad reason / oversize / reporting yourself, `404` unknown `reportedAccount`, `429` >20 reports/reporter/24 h (in-memory sliding window, like the other limiters). Stored in the `reports` table (`id, reporter_account, reported_account, reason, details, messages, created_at`; `messages` is a JSON array as text), with **no foreign keys**: reports are moderation records, so a report *against* an account survives that account's deletion, while reports an account *filed* are deleted with it (its own data). No read API yet — query the table directly. |
+| `POST /v1/reports` | sig | `{reportedAccount, reason, details?, messages?, anonymous?}` → `204`. `reason` ∈ `spam`, `harassment`, `inappropriate`, `impersonation`, `child_safety`, `violence`, `terrorism`, `other`. `attachments` (≤10) describe attachments of those messages: `{message (index into messages), contentType, size, sha256? (hex, of the original file), md5? (32 hex, of the same bytes), pdq? (64 hex, a photo's PDQ perceptual hash), filename?, data? (base64 copy, ≤2 MiB each, ≤4 MiB in all)}`; the fingerprints are checked against the known-material list (see *Known fingerprints*); a `child_safety` or `terrorism` report may describe attachments but never carry `data` (`400`), so the relay never holds suspected abuse or terrorist material. Copies go in `report_attachments` (deleted with the report); the panel shows them only to a session that opened the report's content. The body may be up to 6 MiB. `anonymous: true` stores the report with an empty `reporter_account`, so nobody reading reports can see who sent it (the daily cap still counts it, in memory only), and it isn't deleted with the reporter's account. `details` ≤2000 chars; `messages` ≤10 entries of ≤4000 chars each — plaintext messages the reporter **explicitly chose to forward** (the only way message content ever reaches the relay). `400` bad reason / oversize / reporting yourself, `404` unknown `reportedAccount`, `429` >20 reports/reporter/24 h (in-memory sliding window, like the other limiters). Stored in the `reports` table (`id, reporter_account, reported_account, reason, details, messages, created_at`; `messages` is a JSON array as text), with **no foreign keys**: reports are moderation records, so a report *against* an account survives that account's deletion, while reports an account *filed* are deleted with it (its own data). No read API yet — query the table directly. |
 
 ### Devices
 

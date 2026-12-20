@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +33,7 @@ type memStore struct {
 	files map[string]memFile
 	// contentReads counts ReportContent calls.
 	contentReads int
+	known        []KnownHash
 }
 
 func newMemStore() *memStore {
@@ -192,7 +194,9 @@ func (m *memStore) Reports(_ context.Context, status string, limit int) ([]Repor
 	var out []Report
 	for i := len(m.reports) - 1; i >= 0 && len(out) < limit; i-- {
 		if status == "" || m.reports[i].Status == status {
-			out = append(out, m.reports[i])
+			r := m.reports[i]
+			r.KnownMatch = len(m.matchesLocked(r.ID)) > 0
+			out = append(out, r)
 		}
 	}
 	return out, nil
@@ -203,6 +207,7 @@ func (m *memStore) Report(_ context.Context, id string) (*Report, error) {
 	defer m.mu.Unlock()
 	for _, r := range m.reports {
 		if r.ID == id {
+			r.KnownMatch = len(m.matchesLocked(r.ID)) > 0
 			return &r, nil
 		}
 	}
@@ -369,4 +374,95 @@ func (f *fakeAccounts) UnblockDevices(_ context.Context, accountID string, devic
 		}
 	}
 	return fmt.Sprintf("%d unblocked", len(devices)), nil
+}
+
+// matchesLocked is admin_report_matches over the fake's reports.
+func (m *memStore) matchesLocked(reportID string) []HashMatch {
+	var out []HashMatch
+	for _, a := range m.content[reportID].Attachments {
+		for _, k := range m.known {
+			if k.RemovedAt != 0 {
+				continue
+			}
+			d, ok := 0, false
+			switch k.Kind {
+			case "sha256":
+				ok = a.SHA256 == k.Value
+			case "md5":
+				ok = a.MD5 == k.Value
+			case "pdq":
+				d = pdqDistance(a.PDQ, k.Value)
+				ok = d >= 0 && d <= pdqMatchBits
+			}
+			if ok {
+				out = append(out, HashMatch{ReportID: reportID, Index: a.Index, KnownID: k.ID, Kind: k.Kind,
+					Category: k.Category, Source: k.Source, Note: k.Note, Distance: d})
+			}
+		}
+	}
+	return out
+}
+
+func (m *memStore) ReportMatches(_ context.Context, reportID string) ([]HashMatch, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.matchesLocked(reportID), nil
+}
+
+func (m *memStore) KnownHashes(_ context.Context, query string, removed bool, limit int) ([]KnownHash, int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []KnownHash
+	var total int64
+	for i := len(m.known) - 1; i >= 0; i-- {
+		k := m.known[i]
+		if k.RemovedAt == 0 {
+			total++
+		}
+		if (k.RemovedAt != 0) == removed && len(out) < limit && (query == "" || strings.HasPrefix(k.Value, query) || strings.Contains(k.Note, query)) {
+			out = append(out, k)
+		}
+	}
+	return out, total, nil
+}
+
+func (m *memStore) KnownHash(_ context.Context, id int64) (*KnownHash, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, k := range m.known {
+		if k.ID == id {
+			return &k, nil
+		}
+	}
+	return nil, errNotFound
+}
+
+func (m *memStore) AddKnownHashes(_ context.Context, entries []KnownHash) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	added := 0
+next:
+	for _, e := range entries {
+		for _, k := range m.known {
+			if k.RemovedAt == 0 && k.Kind == e.Kind && k.Value == e.Value {
+				continue next
+			}
+		}
+		e.ID, e.AddedAt = int64(len(m.known)+1), time.Now().UnixMilli()
+		m.known = append(m.known, e)
+		added++
+	}
+	return added, nil
+}
+
+func (m *memStore) RemoveKnownHash(_ context.Context, id int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.known {
+		if m.known[i].ID == id && m.known[i].RemovedAt == 0 {
+			m.known[i].RemovedAt = time.Now().UnixMilli()
+			return nil
+		}
+	}
+	return errNotFound
 }

@@ -2827,6 +2827,7 @@ const (
 var (
 	reportContentType = regexp.MustCompile(`^[a-z0-9][a-z0-9.+-]{0,40}/[a-z0-9][a-z0-9.+-]{0,60}$`)
 	reportSHA256      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	reportMD5         = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
 
 var validReportReasons = map[string]bool{
@@ -2868,8 +2869,12 @@ func (s *Server) handleCreateReport(w http.ResponseWriter, r *http.Request, dev 
 			ContentType string `json:"contentType"`
 			Size        int64  `json:"size"`
 			SHA256      string `json:"sha256"`
-			Filename    string `json:"filename"`
-			Data        []byte `json:"data"`
+			// MD5 of the same bytes, and a photo's PDQ perceptual hash (64
+			// hex), checked against the known-material list in the panel.
+			MD5      string `json:"md5"`
+			PDQ      string `json:"pdq"`
+			Filename string `json:"filename"`
+			Data     []byte `json:"data"`
 		} `json:"attachments"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.ReportedAccount == "" {
@@ -2911,6 +2916,8 @@ func (s *Server) handleCreateReport(w http.ResponseWriter, r *http.Request, dev 
 			return
 		case !reportContentType.MatchString(a.ContentType), a.Size < 0,
 			a.SHA256 != "" && !reportSHA256.MatchString(a.SHA256),
+			a.MD5 != "" && !reportMD5.MatchString(a.MD5),
+			a.PDQ != "" && !reportSHA256.MatchString(a.PDQ),
 			utf8.RuneCountInString(a.Filename) > 255 || !utf8.ValidString(a.Filename):
 			httpError(w, http.StatusBadRequest, "malformed attachment")
 			return
@@ -2929,7 +2936,7 @@ func (s *Server) handleCreateReport(w http.ResponseWriter, r *http.Request, dev 
 		}
 		attachments = append(attachments, store.ReportAttachment{
 			MessageIndex: index, ContentType: a.ContentType, Size: a.Size,
-			SHA256: a.SHA256, Filename: a.Filename, Data: data,
+			SHA256: a.SHA256, MD5: a.MD5, PDQ: a.PDQ, Filename: a.Filename, Data: data,
 		})
 	}
 	if filesBytes > maxReportFilesBytes {

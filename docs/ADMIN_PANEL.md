@@ -264,6 +264,54 @@ years). Recording needs only the signed-in session, not a passkey tap: it
 changes nothing about any user. Later: sending to NCMEC's reporting API once
 Relay is registered, and matching fingerprints against NCMEC's hash list.
 
+### Child safety and terrorism: phones blocked — built
+
+On a child-safety or terrorism report, **Suspend** also blocks the account's
+iPhones and iPads (marked with Apple, or refused until they can be), so the
+person can't start a new account while the report is looked into. Its audit
+entry is followed by the block's result. Unsuspending leaves the devices
+blocked: if the report was wrong, use Unblock devices too. Plain **Delete**
+isn't offered on these reports, since it would let the same phone, email and
+number sign up again; **Ban** is (it already marks every device and blocks
+the email, number and sign-in). "Delete now" on a ban under way still works.
+Usernames that sexualise children or promote terrorism are refused at sign-up
+and rename (server/README.md, *Blocked usernames*).
+
+### Fingerprint matching — built
+
+The reporter's phone sends three fingerprints with each reported file:
+SHA-256 and MD5 of the file (both match only the identical file; MD5 is what
+NCMEC's and other lists use alongside SHA-256) and, for a photo, Meta's PDQ
+perceptual hash, which still matches after resizing, recompression or a
+brightness change (measured: 6–10 bits apart against a 31-bit threshold;
+different photos 120+ apart). PDQ doesn't survive cropping beyond about 1%, or
+mirroring; PhotoDNA does better there but is licensed, not open.
+
+**Fingerprints** (top bar) is the list: add one (type, hash, what it is:
+child abuse material, terrorist material, or a harmless test entry; source;
+note), import up to 10,000 at a time (a hash per line, or `kind,hash`; any bad
+line stops the whole import), and remove one with a reason. On a report, after
+Show content, each file shows its fingerprints and an **Add to known list**
+button, so confirmed material from one report catches it again in the next.
+Each change is written to the audit log first (`fingerprint_added`,
+`fingerprints_imported`, `fingerprint_removed`); no entry, no change. It needs
+the signed-in session, not a passkey tap: an entry changes nothing about an
+account, it only flags reports.
+
+A match marks the report **Known match**, puts it first in the queue, opens
+the danger and referral sections, and lists which file matched which entry
+(and for PDQ how many bits apart) under **Matches**. The referral summary
+carries all three fingerprints. Matching is a database view, so entries
+added later flag earlier reports too.
+
+To test it with a harmless photo: send yourself a flower, report the chat as
+Child safety, open the report's content, press **Add PDQ** with "Test
+(harmless)", and the report shows Known match. Remove the entry afterwards.
+
+Later: NCMEC's and Tech Against Terrorism's lists once Relay has access
+(import, or a scheduled fetch), and a faster PDQ index once the list is large
+(the view compares every entry, fine for thousands, not millions).
+
 ## Database
 
 `server/deploy/relayadmin.sql` creates the `relayadmin` role (peer auth, no

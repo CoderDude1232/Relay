@@ -239,3 +239,24 @@ func TestBlockDevices(t *testing.T) {
 		t.Fatalf("unblocking an active device = %d", status)
 	}
 }
+
+// Child-safety and terrorism reports offer Ban, not a plain Delete, except
+// "Delete now" on a ban already under way.
+func TestBanOnlyReasonsHideDelete(t *testing.T) {
+	for _, reason := range []string{"child_safety", "terrorism"} {
+		rep := &Report{Reason: reason, ReportedAccount: "a", ReportedUsername: "u"}
+		if actionAllowed(rep, "delete") {
+			t.Errorf("%s: delete offered", reason)
+		}
+		if !actionAllowed(rep, "ban") || !actionAllowed(rep, "suspend") {
+			t.Errorf("%s: ban or suspend not offered", reason)
+		}
+		rep.ReportedBanPendingAt = 1
+		if !actionAllowed(rep, "delete") {
+			t.Errorf("%s: delete now not offered during a ban", reason)
+		}
+	}
+	if !actionAllowed(&Report{Reason: "spam", ReportedAccount: "a", ReportedUsername: "u"}, "delete") {
+		t.Error("spam: delete not offered")
+	}
+}

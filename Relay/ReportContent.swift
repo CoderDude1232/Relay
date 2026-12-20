@@ -4,8 +4,10 @@
 //
 //  What a report forwards when the reporter includes recent messages: the
 //  last ten messages the reported account sent in the 1:1 chat, and their
-//  attachments. Each attachment is described (type, size, SHA-256 of the
-//  original file); a copy goes too unless it's a child-safety report, with
+//  attachments. Each attachment is described (type, size, SHA-256 and MD5
+//  of the original file, and a PDQ perceptual hash of a photo, which the
+//  relay checks against known child abuse and terrorist material); a copy
+//  goes too unless it's a child-safety report, with
 //  photos shrunk and a video's first frame standing in for the video.
 //
 
@@ -64,11 +66,23 @@ extension MessagingService {
                     contentType: Self.validContentType(contentType),
                     size: attachment.size,
                     sha256: plaintext.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() },
+                    md5: plaintext.map { Insecure.MD5.hash(data: $0).map { String(format: "%02x", $0) }.joined() },
+                    pdq: await Self.reportPDQ(plaintext, attachment: attachment),
                     filename: filename.map { String($0.prefix(255)) },
                     data: copy))
             }
         }
         return (texts, attachments)
+    }
+
+    /// A photo's PDQ hash, off the main actor; nil for other files and for
+    /// near-blank images whose hash would match too much.
+    private static func reportPDQ(_ plaintext: Data?, attachment: StoredAttachment) async -> String? {
+        guard let plaintext, attachment.isImage else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            guard let (hex, quality) = PDQHash.hash(imageData: plaintext), quality >= PDQHash.minimumQuality else { return nil }
+            return hex
+        }.value
     }
 
     /// The message as the report shows it: its text, or what it holds.

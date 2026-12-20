@@ -2,6 +2,10 @@ package store
 
 import "context"
 
+// pdqMatchDistance is the most bits two PDQ hashes may differ by and still
+// match: the threshold Meta recommends (31 of 256).
+const pdqMatchDistance = "31"
+
 // Tables and views for relayadmin (cmd/relayadmin, docs/ADMIN_PANEL.md).
 // relayd itself never reads or writes them. relayadmin connects as its own
 // Postgres role, granted only these (server/deploy/relayadmin.sql). The
@@ -66,6 +70,36 @@ END $$`,
       FROM accounts
      WHERE created_at >= (extract(epoch FROM now()) * 1000)::bigint - 30::bigint * 86400000
      GROUP BY 1`,
+	// Fingerprints of known child abuse or terrorist material (and test
+	// entries), matched against reported files' fingerprints: SHA-256 and
+	// MD5 exactly, PDQ (a perceptual hash of a photo) within
+	// pdqMatchDistance bits. A removed entry keeps its row (removed_at) so
+	// the list's history stays readable. relayadmin may insert and set
+	// removed_at only; every change is also in the audit log.
+	`ALTER TABLE report_attachments ADD COLUMN IF NOT EXISTS md5 TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE report_attachments ADD COLUMN IF NOT EXISTS pdq TEXT NOT NULL DEFAULT ''`,
+	`CREATE TABLE IF NOT EXISTS known_hashes (
+    id         BIGSERIAL PRIMARY KEY,
+    kind       TEXT   NOT NULL CHECK (kind IN ('sha256', 'md5', 'pdq')),
+    value      TEXT   NOT NULL CHECK (value ~ '^[0-9a-f]+$' AND char_length(value) = CASE kind WHEN 'md5' THEN 32 ELSE 64 END),
+    category   TEXT   NOT NULL CHECK (category IN ('child_safety', 'terrorism', 'test')),
+    source     TEXT   NOT NULL DEFAULT '',
+    note       TEXT   NOT NULL DEFAULT '',
+    added_by   TEXT   NOT NULL,
+    added_at   BIGINT NOT NULL,
+    removed_at BIGINT NOT NULL DEFAULT 0
+)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_known_hashes_active ON known_hashes (kind, value) WHERE removed_at = 0`,
+	// Which reported files match an entry on the list, and how closely.
+	`CREATE OR REPLACE VIEW admin_report_matches AS
+    SELECT x.report_id, x.idx, k.id AS known_id, k.kind, k.category, k.source, k.note,
+           CASE WHEN k.kind = 'pdq' THEN bit_count(('x' || k.value)::bit(256) # ('x' || x.pdq)::bit(256))::int ELSE 0 END AS distance
+      FROM report_attachments x
+      JOIN known_hashes k ON k.removed_at = 0 AND (
+           (k.kind = 'sha256' AND x.sha256 = k.value)
+        OR (k.kind = 'md5' AND x.md5 = k.value)
+        OR (k.kind = 'pdq' AND char_length(x.pdq) = 64
+            AND bit_count(('x' || k.value)::bit(256) # ('x' || x.pdq)::bit(256)) <= ` + pdqMatchDistance + `))`,
 	// The report queue: no report text or messages, only sizes. Usernames are the
 	// accounts' current ones ('' once an account is deleted); the reported
 	// account's suspension and ban times are 0 when it isn't suspended or
@@ -83,7 +117,8 @@ END $$`,
            coalesce(a.ban_pending_at, 0) AS reported_ban_pending_at,
            (SELECT count(*) FROM devices d
              WHERE d.account_id = r.reported_account AND NOT d.device_check_marked) AS reported_unmarked_devices,
-           (SELECT count(*) FROM report_attachments x WHERE x.report_id = r.id) AS attachment_count
+           (SELECT count(*) FROM report_attachments x WHERE x.report_id = r.id) AS attachment_count,
+           EXISTS (SELECT 1 FROM admin_report_matches m WHERE m.report_id = r.id) AS known_match
       FROM reports r
       LEFT JOIN accounts a ON a.id = r.reported_account
       LEFT JOIN accounts b ON b.id = r.reporter_account`,
@@ -102,7 +137,7 @@ END $$`,
     SELECT id, details, messages FROM reports`,
 	// Forwarded attachments: what each is, and whether a copy was kept.
 	`CREATE OR REPLACE VIEW admin_report_attachments AS
-    SELECT report_id, idx, message_index, content_type, size, sha256, filename, data IS NOT NULL AS has_file
+    SELECT report_id, idx, message_index, content_type, size, sha256, filename, data IS NOT NULL AS has_file, md5, pdq
       FROM report_attachments`,
 	// The copies themselves, read one at a time after Show content.
 	`CREATE OR REPLACE VIEW admin_report_attachment_data AS
