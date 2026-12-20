@@ -9,6 +9,7 @@
 import AudioToolbox
 import AVFoundation
 @preconcurrency import CallKit
+import Intents
 import Foundation
 import ReplayKit
 import RelayCore
@@ -179,6 +180,30 @@ final class CallManager: NSObject {
         UserDefaults.standard.bool(forKey: callsInRecentsKey)
     }
 
+    nonisolated static let showContactsInCallsKey = "relay.callsShowContacts"
+
+    /// One-to-one calls with someone in the user's Contacts carry that
+    /// contact's number, so the call screen shows their card and Recents lists
+    /// them under it (and can call back). On by default.
+    nonisolated static var showContactsInCalls: Bool {
+        UserDefaults.standard.object(forKey: showContactsInCallsKey) as? Bool ?? true
+    }
+
+    /// The E.164 number of the user's own contact for an account, if linked.
+    var contactPhoneResolver: ((String) -> String?)?
+
+    /// The current call carries a contact's number (and so goes in Recents).
+    private var callUsesContactHandle = false
+
+    /// The contact's number when the call may show it, else a random handle.
+    private func callHandle(for account: String?) -> CXHandle {
+        guard Self.showContactsInCalls, NotificationPreviewSetting.current.showsSenderName,
+              let account, !account.isEmpty, isHiddenPeer?(account) != true,
+              let phone = contactPhoneResolver?(account)
+        else { return Self.opaqueHandle() }
+        return CXHandle(type: .phoneNumber, value: phone)
+    }
+
     private static let noRelayServerMessage =
         "Private calling needs Relay’s relay server, which isn’t reachable right now. Try again shortly. (You can allow direct calls in Profile → Privacy, but that reveals your IP address to the other person.)"
 
@@ -337,16 +362,41 @@ final class CallManager: NSObject {
     // The provider config is re-applied before every report: it works around
     // unreliable didActivate on iOS 18.4.1+ and picks up the Recents preference.
     private func makeProviderConfiguration() -> CXProviderConfiguration {
-        Self.providerConfiguration()
+        Self.providerConfiguration(contactCall: callUsesContactHandle)
     }
 
-    private static func providerConfiguration() -> CXProviderConfiguration {
+    private static func providerConfiguration(contactCall: Bool = false) -> CXProviderConfiguration {
         let config = CXProviderConfiguration()
         config.supportsVideo = true
         config.maximumCallsPerCallGroup = 1
-        config.supportedHandleTypes = [.generic]
-        config.includesCallsInRecents = includeCallsInRecents
+        config.supportedHandleTypes = [.generic, .phoneNumber]
+        config.includesCallsInRecents = includeCallsInRecents || contactCall
         return config
+    }
+
+    /// Lets the contact's card and Siri offer Relay for calling them; the same
+    /// number already goes to Recents with the call.
+    private static func donateCall(to phone: String, name: String, kind: CallKind) {
+        let person = INPerson(personHandle: INPersonHandle(value: phone, type: .phoneNumber),
+                              nameComponents: nil, displayName: name, image: nil,
+                              contactIdentifier: nil, customIdentifier: nil)
+        let intent = INStartCallIntent(callRecordFilter: nil, callRecordToCallBack: nil, audioRoute: .unknown,
+                                       destinationType: .normal, contacts: [person],
+                                       callCapability: kind == .video ? .videoCall : .audioCall)
+        let interaction = INInteraction(intent: intent, response: nil)
+        interaction.direction = .outgoing
+        interaction.donate { _ in }
+    }
+
+    /// Puts the caller's contact on a call already reported to CallKit.
+    private func applyContactHandle(_ update: CXCallUpdate, account: String) {
+        let handle = callHandle(for: account)
+        guard handle.type == .phoneNumber else { return }
+        update.remoteHandle = handle
+        if !callUsesContactHandle {
+            callUsesContactHandle = true
+            provider.configuration = makeProviderConfiguration()
+        }
     }
 
     override init() {
@@ -396,10 +446,15 @@ final class CallManager: NSObject {
         state = .outgoing(callId: callId, peerAccount: peerAccount, peerName: peerName)
         log.info("startCall: peer and call id redacted")
 
-        // Opaque handle so CallKit never sees the peer's account id; the visible
+        // Never the account id: the contact's number when the user has them in
+        // Contacts (so iOS shows their card), else a random handle. The visible
         // name is set via localizedCallerName.
-        let action = CXStartCallAction(call: uuid, handle: Self.opaqueHandle())
+        let handle = callHandle(for: peerAccount)
+        callUsesContactHandle = handle.type == .phoneNumber
+        provider.configuration = makeProviderConfiguration()
+        let action = CXStartCallAction(call: uuid, handle: handle)
         action.isVideo = kind == .video
+        if handle.type == .phoneNumber { Self.donateCall(to: handle.value, name: peerName, kind: kind) }
         do {
             try await callController.requestTransaction(with: action)
             let update = CXCallUpdate()
@@ -511,7 +566,7 @@ final class CallManager: NSObject {
             // the same call is a harmless duplicate.
             if hasCallKitReport, let uuid = activeCallUUID {
                 let update = CXCallUpdate()
-                update.remoteHandle = Self.opaqueHandle()
+                update.remoteHandle = callUsesContactHandle ? callHandle(for: storedCallPeer) : Self.opaqueHandle()
                 update.localizedCallerName = callKitCallerName(storedPeerName ?? "Relay")
                 update.hasVideo = storedCallKind == .video
                 provider.reportNewIncomingCall(with: uuid, update: update) { _ in pushCompletion() }
@@ -539,6 +594,7 @@ final class CallManager: NSObject {
         resetCallStats()
         state = .incoming(callId: callId, callerAccount: "", callerName: "Relay")
         hasCallKitReport = true
+        callUsesContactHandle = false
 
         let update = CXCallUpdate()
         update.remoteHandle = Self.opaqueHandle()
@@ -667,6 +723,7 @@ final class CallManager: NSObject {
             let update = CXCallUpdate()
             update.localizedCallerName = callKitCallerName(name)
             update.hasVideo = kind == .video
+            applyContactHandle(update, account: account)
             provider.reportCall(with: uuid, updated: update)
         }
         return true
@@ -723,7 +780,9 @@ final class CallManager: NSObject {
 
         hasCallKitReport = true
         let update = CXCallUpdate()
-        update.remoteHandle = Self.opaqueHandle()
+        let handle = callHandle(for: callerAccount)
+        callUsesContactHandle = handle.type == .phoneNumber
+        update.remoteHandle = handle
         update.localizedCallerName = callKitCallerName(callerName)
         update.hasVideo = kind == .video
         // provider(_:didActivate:) is unreliable on iOS 18.4.1+; setting the
@@ -744,6 +803,7 @@ final class CallManager: NSObject {
         update.remoteHandle = Self.opaqueHandle()
         update.localizedCallerName = "Relay"
         update.hasVideo = false
+        if activeCallUUID == nil { callUsesContactHandle = false }
         provider.configuration = makeProviderConfiguration()
         provider.reportNewIncomingCall(with: uuid, update: update) { [provider, log] error in
             if let error {
@@ -2224,6 +2284,7 @@ final class CallManager: NSObject {
         }
         let uuid = UUID()
         groupCallUUID = uuid
+        callUsesContactHandle = false
         let action = CXStartCallAction(call: uuid, handle: Self.opaqueHandle())
         action.isVideo = kind == .video
         do {
@@ -2263,6 +2324,7 @@ final class CallManager: NSObject {
         update.remoteHandle = Self.opaqueHandle()
         update.localizedCallerName = callKitCallerName(callerName)
         update.hasVideo = kind == .video
+        callUsesContactHandle = false
         provider.configuration = makeProviderConfiguration()
         scheduleGroupRingTimeout(uuid)
         provider.reportNewIncomingCall(with: uuid, update: update) { [weak self, log] error in

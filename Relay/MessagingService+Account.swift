@@ -92,6 +92,7 @@ extension MessagingService {
     func verifyPhone(_ phone: String, code: String, discoverable: Bool) async throws {
         try await apiClient.verifyPhone(phone, code: code, discoverable: discoverable)
         UserDefaults.standard.set(phone, forKey: Self.phoneNumberKey)
+        accountContactChanged()
     }
 
     func setPhoneDiscoverable(_ on: Bool) async throws {
@@ -101,6 +102,7 @@ extension MessagingService {
     func removePhone() async throws {
         try await apiClient.removePhone()
         UserDefaults.standard.removeObject(forKey: Self.phoneNumberKey)
+        accountContactChanged()
     }
 
     // MARK: - Report
@@ -116,22 +118,19 @@ extension MessagingService {
         accountId: String,
         reason: ReportReason,
         details: String?,
-        includeRecentMessages: Bool
+        includeRecentMessages: Bool,
+        anonymous: Bool = false
     ) async throws {
-        let messages = includeRecentMessages ? recentIncomingMessageTexts(from: accountId) : []
-        try await apiClient.reportAccount(accountId, reason: reason, details: details, messages: messages)
-    }
-
-    /// Text of the newest incoming messages from `account` in the 1:1
-    /// conversation, oldest first. Skips unsent tombstones, empty bodies
-    /// (attachment-only) and internal control payloads (`__relay_…`).
-    func recentIncomingMessageTexts(from account: String, limit: Int = reportMessageLimit) -> [String] {
-        guard let conversation = conversations.first(where: { $0.peerAccount == account && $0.groupId == nil }),
-              let all = try? allMessages(in: conversation.id) else { return [] }
-        let texts = all
-            .filter { !$0.isOutgoing && !$0.isDeleted }
-            .map { $0.body.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("__relay_") }
-        return Array(texts.suffix(limit)).map { String($0.prefix(4000)) }
+        var messages: [String] = []
+        var attachments: [RelayAPIClient.ReportAttachment] = []
+        if includeRecentMessages {
+            // Child-safety reports describe attachments but never copy them.
+            (messages, attachments) = await recentIncomingReportContent(
+                from: accountId, includeFiles: !reason.describesFilesOnly)
+        }
+        try await apiClient.reportAccount(accountId, reason: reason, details: details, messages: messages,
+                                          attachments: attachments, anonymous: anonymous)
+        // Anonymous reports can't be followed up, so there's nothing to expect.
+        if !anonymous { noteReportSent(aboutAccount: accountId) }
     }
 }

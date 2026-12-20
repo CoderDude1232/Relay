@@ -1252,7 +1252,8 @@ enum UsernameRules {
             (s >= "a" && s <= "z") || (s >= "0" && s <= "9") || s == "_"
         }
         if !ok { return "Only a–z, 0–9 and underscores." }
-        if ReservedNames.isReserved(u) { return "That name is reserved. Please choose another." }
+        // Reserved names read as taken, so the list of them isn't advertised.
+        if ReservedNames.isReserved(u) { return "@\(u) is already taken." }
         return nil
     }
 }

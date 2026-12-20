@@ -226,6 +226,7 @@ private struct CallHistoryRow: View {
     var count = 1
     let service: MessagingService
     let onCall: (CallKind) -> Void
+    @State private var showingProfile = false
 
     private var displayName: String {
         service.displayName(forAccount: call.peerAccount)
@@ -237,7 +238,14 @@ private struct CallHistoryRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            AvatarView(name: displayName, size: 48, imageData: avatarData)
+            Button { showingProfile = true } label: {
+                AvatarView(name: displayName, size: 48, imageData: avatarData)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("\(displayName)'s profile")
+            .sheet(isPresented: $showingProfile) {
+                ProfileSheet(service: service, account: call.peerAccount)
+            }
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -351,6 +359,7 @@ private struct NewCallSheet: View {
     let onCall: (_ peer: String, _ kind: CallKind) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var profileTarget: ProfileTarget?
 
     /// One row per person with an accepted 1:1 chat, by name.
     private var contacts: [(account: String, name: String)] {
@@ -361,7 +370,7 @@ private struct NewCallSheet: View {
             .filter {
                 !$0.isGroup && !$0.isRequest && !panic.isHidden($0.id)
                     && $0.peerAccount != service.noteToSelfAccount
-                    && $0.peerAccount != service.relayOfficialAccount
+                    && !service.isRelayOfficial($0.peerAccount)
                     && !service.isBlocked($0.peerAccount)
             }
             .compactMap { conv -> (account: String, name: String)? in
@@ -389,8 +398,12 @@ private struct NewCallSheet: View {
                         }
                         ForEach(contacts, id: \.account) { contact in
                             HStack(spacing: 12) {
-                                AvatarView(name: contact.name, size: 40,
-                                           imageData: service.peerAvatarData(forAccount: contact.account))
+                                Button { profileTarget = ProfileTarget(account: contact.account) } label: {
+                                    AvatarView(name: contact.name, size: 40,
+                                               imageData: service.peerAvatarData(forAccount: contact.account))
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("\(contact.name)'s profile")
                                 Text(contact.name)
                                     .font(.body)
                                     .lineLimit(1)
@@ -411,6 +424,9 @@ private struct NewCallSheet: View {
             }
             .navigationTitle("New Call")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(item: $profileTarget) { target in
+                ProfileView(service: service, account: target.account)
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }

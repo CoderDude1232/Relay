@@ -6,7 +6,7 @@ import "strings"
 // notices chat, Note to Self) and other names that would pass for staff or
 // the system. They're compared after normalizing: lower case, look-alike
 // digits read as letters, everything but letters dropped, so "Note_To_Self",
-// "re1ay" and "y.o.u" are caught too. Names starting with "relay" are
+// "re1ay" and "y.o.u" are caught too. Names containing "relay" anywhere are
 // reserved as a whole.
 var reservedNames = map[string]bool{
 	"you": true, "me": true, "myself": true, "self": true, "note": true, "notes": true,
@@ -37,5 +37,5 @@ func ReservedUsername(name string) bool {
 	n := normalizedName(name)
 	// "re1ay" reads as "reiay" once 1 becomes i; treat i and l alike here.
 	ln := strings.ReplaceAll(n, "i", "l")
-	return reservedNames[n] || reservedNames[ln] || strings.HasPrefix(ln, "relay") || strings.HasPrefix(n, "relay")
+	return reservedNames[n] || reservedNames[ln] || strings.Contains(ln, "relay") || strings.Contains(n, "relay")
 }

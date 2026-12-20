@@ -117,9 +117,11 @@ struct ChatView: View {
 
     /// Info pages go in a column beside the chat when there's room for both
     /// (an iPad in landscape); otherwise they're sheets.
-    private var infoAsColumn: Bool { horizontalSizeClass == .regular && chatWidth >= 800 }
-    /// The chat's width before an info column opened (it shrinks once one does).
-    @State private var chatWidth: CGFloat = 0
+    private var infoAsColumn: Bool { horizontalSizeClass == .regular && wideForInfoColumn }
+    /// Measured outside the info column, so attaching or opening it can't change
+    /// the answer; the gap between 760 and 800 stops it flipping back and forth
+    /// at the edge (each flip rebuilds the whole chat).
+    @State private var wideForInfoColumn = false
 
     private var groupInfoPage: some View {
         GroupInfoView(
@@ -182,7 +184,9 @@ struct ChatView: View {
         guard isGroup, let account = service.typingSenders[conversationId] else { return peerAvatar }
         return service.peerAvatarData(forAccount: account)
     }
-    private var isRelayOfficial: Bool { conversation?.peerAccount == service.relayOfficialAccount }
+    private var isRelayOfficial: Bool { conversation.map { service.isRelayOfficial($0.peerAccount) } ?? false }
+    /// The official chat is read-only until the Relay Team account exists.
+    private var isReadOnlyRelay: Bool { isRelayOfficial && !service.relayTeamChat }
     /// The 1:1 peer if blocked. The composer is replaced with an unblock bar,
     /// since sends to a blocked peer are dropped.
     private var blockedPeer: String? {
@@ -921,7 +925,7 @@ struct ChatView: View {
                 if !smartReplies.isEmpty && !isRequest {
                     smartReplyStrip
                 }
-                if isRelayOfficial {
+                if isReadOnlyRelay {
                     // A capsule rather than a full-width strip: a material
                     // background runs into the safe area, under the iPad sidebar.
                     Label("You can't reply to Relay", systemImage: "checkmark.seal.fill")
@@ -994,9 +998,6 @@ struct ChatView: View {
         ), onDismiss: contactCardClosed) {
             contactCardPage
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            if !(showingContactCard || showingGroupInfo) { chatWidth = width }
-        }
         // Only attached in wide windows: on iPhone an inspector becomes a
         // sheet and gets in the way of the chat's push transition.
         .modifier(InfoColumn(enabled: infoAsColumn, isPresented: Binding(
@@ -1012,6 +1013,10 @@ struct ChatView: View {
         )) {
             if isGroup { groupInfoPage } else { contactCardPage }
         })
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            let wide = wideForInfoColumn ? width >= 760 : width >= 800
+            if wide != wideForInfoColumn { wideForInfoColumn = wide }
+        }
         .sheet(isPresented: $showingChatSettings, onDismiss: {
             chatNotepadEnabled = UserDefaults.standard.bool(forKey: "chat.notepad.\(conversationId)")
         }) {
@@ -2435,7 +2440,7 @@ struct ChatView: View {
 
     /// Whether this chat currently has a composer to attach to.
     private var acceptsDrops: Bool {
-        !isRelayOfficial && !isRequest && blockedPeer == nil && !isAnnounceOnlyBlocked
+        !isReadOnlyRelay && !isRequest && blockedPeer == nil && !isAnnounceOnlyBlocked
             && !isSelectingMessages && !recorder.isRecording && !isNoteToSelf
     }
 
@@ -3063,6 +3068,8 @@ private struct MessageRow: View {
     @State private var choosingReminder = false
     @State private var reminderResult: String?
     @State private var scamKind: ScamKind?
+    @State private var safetyKind: SafetyKind?
+    @State private var showingSenderProfile = false
     /// Earlier versions of an edited message, oldest first, while shown
     /// above the current text. Kept here, outside the hosted bubble, so the
     /// row resizes when they appear.
@@ -3170,7 +3177,29 @@ private struct MessageRow: View {
                 .frame(maxWidth: Self.maxBubbleWidth + 76, alignment: .leading)
                 .transition(.opacity)
             }
+            if let safetyKind, !message.isDeleted, !isSelectionMode {
+                SafetyNoticeView(kind: safetyKind, message: message, service: service,
+                                 senderAccount: message.isOutgoing ? nil : rowSenderAccount,
+                                 senderName: rowAvatarName) {
+                    withAnimation { self.safetyKind = nil }
+                }
+                .padding(.leading, message.isOutgoing ? 40 : 36)
+                .padding(.trailing, message.isOutgoing ? 4 : 40)
+                .frame(maxWidth: Self.maxBubbleWidth + 76, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: message.isOutgoing ? .trailing : .leading)
+                .transition(.opacity)
+            }
         }
+            // Safety notices (SafetyCheck.swift): incoming messages, and the
+            // user's own for self-harm only. On the device, once per message.
+            .task(id: message.id) {
+                guard !message.isDeleted, !message.id.hasPrefix(MessagingService.importedIdPrefix) else { return }
+                if let known = service.safetyNotice(for: message.id) {
+                    safetyKind = known
+                } else if let found = await service.checkSafety(message, in: conversationId) {
+                    withAnimation { safetyKind = found }
+                }
+            }
             // Checked once per incoming message, on the device (ScamCheck.swift).
             .task(id: message.id) {
                 // Imported history was already read in another app.
@@ -3261,7 +3290,17 @@ private struct MessageRow: View {
                 } else if !isGroup {
                     // One person: their photo is already in the header.
                 } else if position.closesGroup {
-                    AvatarView(name: rowAvatarName, size: 28, imageData: rowAvatarData)
+                    // Tapping a group member's photo opens their profile.
+                    Button { showingSenderProfile = rowSenderAccount != nil } label: {
+                        AvatarView(name: rowAvatarName, size: 28, imageData: rowAvatarData)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(rowAvatarName)'s profile")
+                    .sheet(isPresented: $showingSenderProfile) {
+                        if let account = rowSenderAccount {
+                            ProfileSheet(service: service, account: account)
+                        }
+                    }
                 } else {
                     Color.clear.frame(width: 28, height: 1)
                 }
@@ -3328,6 +3367,11 @@ private struct MessageRow: View {
         if message.isOutgoing && message.status == .failed {
             items.append(.init(label: "Retry", icon: "arrow.clockwise") {
                 Task { await service.retrySend(message) }
+            })
+        }
+        if message.isOutgoing && message.status == .waiting, let peer = service.peerAccountIfDirect(conversationId) {
+            items.append(.init(label: "Try Now", icon: "arrow.clockwise") {
+                Task { await service.resendWaitingSends(peer: peer, force: true) }
             })
         }
         items.append(.init(label: "Reply", icon: "arrowshape.turn.up.left") { onReply() })
@@ -3667,7 +3711,7 @@ private struct MessageBubble: View {
                                 .transition(.opacity.combined(with: .move(edge: .top)))
                         }
                     }
-                    if effectiveStatus == .failed {
+                    if effectiveStatus == .failed || effectiveStatus == .waiting {
                         // The long "Not Delivered · Tap to Retry" beside the
                         // text would squeeze it to a word per line.
                         VStack(alignment: .trailing, spacing: 4) {
@@ -3951,6 +3995,17 @@ private struct MessageBubble: View {
             .onTapGesture { Task { await service.retrySend(message) } }
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel("Not delivered. Try again")
+        case .waiting:
+            // Held on this phone until they sign in on a device.
+            let onColour = message.isOutgoing && onBubble
+            HStack(spacing: 3) {
+                Image(systemName: "clock")
+                Text("Waiting for them to sign in")
+                    .fontWeight(.semibold)
+            }
+            .foregroundStyle(onColour ? Color.white.opacity(0.85) : Color.secondary)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Waiting. They aren't signed in on any device yet; it sends when they are.")
         case .received:
             EmptyView()
         }

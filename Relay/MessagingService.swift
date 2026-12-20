@@ -724,6 +724,8 @@ final class MessagingService {
         if relayUnreachable { relayUnreachable = false }
         Task { await syncProfilesAfterConnecting() }
         Task { await resendPendingSends() }
+        Task { await resendWaitingSends() }
+        startWaitingChecks()
         onConnected?()
     }
 
@@ -818,6 +820,7 @@ final class MessagingService {
                     } catch {
                         log.warning("prekey replenishment failed: \(error)")
                     }
+                    await publishEnvelopeKeyIfNeeded()
                     await ensureNoteToSelf()
                     ensureRelayAccount()
                 case .envelope(let envelope):
@@ -840,6 +843,8 @@ final class MessagingService {
                     }
                 case .accountNotice(let kind, let timeMs):
                     noteAccountChange(kind: kind, timeMs: timeMs)
+                case .reportUpdate(let ref, let status, let reportedUsername, _):
+                    noteReportUpdate(ref: ref, status: status, reportedUsername: reportedUsername)
                 case .disconnected:
                     isDrainingQueue = false
                     break
@@ -1422,6 +1427,11 @@ final class MessagingService {
         }
         // Opt-in random send delay (cover traffic).
         await applySendJitter()
+        // Anything still held for this person goes first, so it stays in order.
+        if group == nil, let peer = try? peerAccount(for: conversationId),
+           waitingSends().contains(where: { $0.peer == peer }) {
+            await resendWaitingSends(peer: peer, force: true)
+        }
         await transmit(
             messageId: localId, conversationId: conversationId, body: text,
             timestamp: timestamp, replyTo: replyTo, attachments: stored, silent: silent
@@ -1646,12 +1656,32 @@ final class MessagingService {
                 try await sendContent(try content.serializedData(), toPeer: peer, clientTimestamp: timestamp)
                 try storage.messages.updateStatus(messageId: messageId, status: .sent)
                 markSendPending(messageId, false)
+                clearWaiting(messageId)
                 donateInteraction(peerAccount: peer, conversationId: conversationId)
                 await sendSyncToOwnDevices(content: content, peer: peer, timestamp: timestamp)
             }
+        } catch let error where Self.isRecipientSignedOut(error) && group(for: conversationId) == nil {
+            // Nobody to encrypt for: hold it here until they sign in.
+            log.info("send held: recipient has no device signed in")
+            try? storage.messages.updateStatus(messageId: messageId, status: .waiting)
+            markSendPending(messageId, false)
+            if let peer = try? peerAccount(for: conversationId) {
+                markWaiting(messageId, peer: peer)
+                // Their old devices are gone; fetch fresh ones next time.
+                try? storeKnownDevices([], ofPeer: peer)
+            }
+        } catch let error as SafetyNumberChangedError where waitingSends().contains(where: { $0.id == messageId }) {
+            // They've signed in again with a new key the directory hasn't
+            // confirmed yet (it does within minutes) or that needs accepting:
+            // keep holding it. It goes once the key is confirmed or accepted.
+            log.info("held send: their new key isn't confirmed yet")
+            try? storage.messages.updateStatus(messageId: messageId, status: .waiting)
+            markSendPending(messageId, false)
+            noteBlockedSafetyWarning(peer: error.peer)
         } catch {
             log.error("send failed: \(error)")
             try? storage.messages.updateStatus(messageId: messageId, status: .failed)
+            if !Self.isTransientSendError(error) { clearWaiting(messageId) }
             if Self.isTransientSendError(error) {
                 // Resent by itself once the connection is back; Retry still works.
                 Task {
@@ -1675,6 +1705,143 @@ final class MessagingService {
         }
         refreshConversations()
         refreshActiveMessages(ifShowing: conversationId)
+    }
+
+    // MARK: Waiting for the recipient to sign in
+
+    /// A message held because its recipient had no device signed in. The
+    /// relay can't keep it for them: it's encrypted for specific devices, and
+    /// there were none. This phone tries again until one signs in.
+    struct WaitingSend: Codable, Equatable {
+        let id: String
+        let peer: String
+        /// When it first had to wait (unix ms).
+        let since: Int64
+    }
+
+    private static let waitingSendsKey = "send.waiting"
+    /// How long a message waits before it's marked Not Delivered.
+    static let waitingGiveUp: TimeInterval = 30 * 24 * 3600
+    /// How often one person's devices are checked, at most.
+    private static let waitingCheckEvery: TimeInterval = 5 * 60
+
+    private var waitingCheckedAt: [String: Date] = [:]
+    private var isResendingWaiting = false
+    private var waitingChecks: Task<Void, Never>?
+
+    /// The other person in a one-to-one chat (nil for groups).
+    func peerAccountIfDirect(_ conversationId: String) -> String? {
+        guard group(for: conversationId) == nil else { return nil }
+        return (try? peerAccount(for: conversationId)) ?? nil
+    }
+
+    /// The relay's answer for an account with no device signed in.
+    static func isRecipientSignedOut(_ error: Error) -> Bool {
+        if case RelayAPIError.http(404, let message) = error { return message.contains("no devices") }
+        return false
+    }
+
+    func waitingSends() -> [WaitingSend] {
+        guard let data = (try? storage.database.query(
+            "SELECT value FROM kv WHERE key = ?", [.text(Self.waitingSendsKey)]).first?.first?.data) ?? nil
+        else { return [] }
+        return (try? JSONDecoder().decode([WaitingSend].self, from: data)) ?? []
+    }
+
+    private func saveWaitingSends(_ list: [WaitingSend]) {
+        guard let data = try? JSONEncoder().encode(Array(list.suffix(500))) else { return }
+        try? storage.database.run("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
+                                  [.text(Self.waitingSendsKey), .blob(data)])
+    }
+
+    private func markWaiting(_ messageId: String, peer: String) {
+        var list = waitingSends()
+        guard !list.contains(where: { $0.id == messageId }) else { return }
+        list.append(WaitingSend(id: messageId, peer: peer, since: Int64(Date().timeIntervalSince1970 * 1000)))
+        saveWaitingSends(list)
+    }
+
+    private func clearWaiting(_ messageId: String) {
+        let list = waitingSends()
+        guard list.contains(where: { $0.id == messageId }) else { return }
+        saveWaitingSends(list.filter { $0.id != messageId })
+    }
+
+    /// Checks every so often while connected (connecting and background
+    /// refresh check too).
+    private func startWaitingChecks() {
+        guard waitingChecks == nil else { return }
+        waitingChecks = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(Self.waitingCheckEvery))
+                guard let self, self.connectionState == .connected else { continue }
+                await self.resendWaitingSends()
+            }
+        }
+    }
+
+    /// Tries held messages again, oldest first, one person at a time; stops
+    /// for a person at the first message that still has to wait. A message
+    /// waiting longer than `waitingGiveUp` becomes Not Delivered. `force`
+    /// skips the five-minute spacing (sending to them, or Try Now).
+    func resendWaitingSends(peer only: String? = nil, force: Bool = false) async {
+        guard !isResendingWaiting else { return }
+        isResendingWaiting = true
+        defer { isResendingWaiting = false }
+        let list = waitingSends()
+        guard !list.isEmpty else { return }
+        let giveUpBefore = Int64(Date().addingTimeInterval(-Self.waitingGiveUp).timeIntervalSince1970 * 1000)
+        var touched = Set<String>()
+        var byPeer: [String: [WaitingSend]] = [:]
+        for item in list {
+            if item.since < giveUpBefore {
+                if let row = try? storage.database.query(
+                    "SELECT conversation_id, status FROM messages WHERE id = ?", [.text(item.id)]).first,
+                   row[1].string == MessageStatus.waiting.rawValue {
+                    try? storage.messages.updateStatus(messageId: item.id, status: .failed)
+                    if let c = row[0].string { touched.insert(c) }
+                }
+                clearWaiting(item.id)
+                continue
+            }
+            byPeer[item.peer, default: []].append(item)
+        }
+        for (peer, items) in byPeer {
+            if let only, only != peer { continue }
+            if !force, let last = waitingCheckedAt[peer], Date().timeIntervalSince(last) < Self.waitingCheckEvery { continue }
+            waitingCheckedAt[peer] = Date()
+            var ready: [(WaitingSend, StoredMessage)] = []
+            for item in items {
+                guard let row = try? storage.database.query(
+                    "SELECT conversation_id, status FROM messages WHERE id = ? AND is_outgoing = 1", [.text(item.id)]).first,
+                    let conversationId = row[0].string,
+                    // Interrupted mid-retry (the app closed) leaves it failed.
+                    row[1].string == MessageStatus.waiting.rawValue || row[1].string == MessageStatus.failed.rawValue,
+                    let message = (try? storage.messages.messages(in: conversationId, limit: 1000))?
+                        .first(where: { $0.id == item.id })
+                else { clearWaiting(item.id); continue }
+                ready.append((item, message))
+            }
+            for (_, message) in ready.sorted(by: { $0.1.timestamp < $1.1.timestamp }) {
+                try? storage.messages.updateStatus(messageId: message.id, status: .sending)
+                refreshActiveMessages(ifShowing: message.conversationId)
+                await transmit(
+                    messageId: message.id, conversationId: message.conversationId, body: message.body,
+                    timestamp: message.timestamp, replyTo: message.replyTo, attachments: message.attachments
+                )
+                touched.insert(message.conversationId)
+                // Still nobody signed in: the rest wait too.
+                if waitingSends().contains(where: { $0.id == message.id }),
+                   let row = try? storage.database.query("SELECT status FROM messages WHERE id = ?", [.text(message.id)]).first,
+                   row[0].string != MessageStatus.sent.rawValue {
+                    break
+                }
+            }
+        }
+        if !touched.isEmpty {
+            refreshConversations()
+            for c in touched { refreshActiveMessages(ifShowing: c) }
+        }
     }
 
     // MARK: Automatic resend
@@ -1884,11 +2051,24 @@ final class MessagingService {
     /// Note to Self uses the user's own account id.
     var noteToSelfAccount: String { credentials.accountId }
 
-    /// Peer id of the read-only "Relay" system chat for account notices. The
-    /// `relay` username is reserved server-side so it can't be impersonated.
-    static let relayOfficialAccount = "relay.official"
+    /// Peer id of the local, read-only "Relay" chat, used until the Relay Team
+    /// account exists. The `relay` username is reserved server-side so it
+    /// can't be impersonated.
+    static let relayLocalAccount = "relay.official"
     static let relayOfficialUsername = "relay"
-    var relayOfficialAccount: String { Self.relayOfficialAccount }
+    /// The official Relay chat's peer: the Relay Team account (`RelayTeam`)
+    /// once it exists, so the chat is a real, end-to-end encrypted one; the
+    /// local read-only chat before that, and on the team's own devices.
+    var relayOfficialAccount: String {
+        if let team = RelayTeam.accountId, team != credentials.accountId { return team }
+        return Self.relayLocalAccount
+    }
+    /// Whether the official chat is the Relay Team's, so it can be replied to.
+    var relayTeamChat: Bool { relayOfficialAccount != Self.relayLocalAccount }
+    /// The official chat's peer, under either id.
+    func isRelayOfficial(_ account: String) -> Bool {
+        account == Self.relayLocalAccount || account == relayOfficialAccount
+    }
 
     func group(for conversationId: String) -> StoredGroup? {
         try? groupForConversation(conversationId)
@@ -1907,7 +2087,7 @@ final class MessagingService {
     /// "You", then nickname, then username, then a short account prefix.
     /// Cached to keep DB reads out of render.
     func displayName(forAccount account: String) -> String {
-        if account == Self.relayOfficialAccount { return "Relay" }
+        if isRelayOfficial(account) { return "Relay" }
         if account == credentials.accountId { return "You" }
         if account.hasPrefix(Self.importedSenderPrefix) { return String(account.dropFirst(Self.importedSenderPrefix.count)) }
         if let cached = nameCache[account] { return cached }
@@ -1919,10 +2099,52 @@ final class MessagingService {
 
     private func resolveDisplayName(forAccount account: String) -> String {
         if let nick = nickname(forAccount: account) { return nick }
+        // The name saved in the user's own Contacts, as people expect from a phone.
+        if let link = contactLink(forAccount: account), !link.name.isEmpty { return link.name }
         if let stored = (try? storage.messages.peerProfile(account: account)) ?? nil,
            let name = stored.displayName, !name.isEmpty { return name }
         if let name = username(forAccount: account) { return name }
         return String(account.prefix(8))
+    }
+
+    // MARK: - Contact links
+
+    private static let contactLinkPrefix = "contact-link:"
+
+    /// The address-book contact this account matched in contact discovery, if any.
+    /// Kept only in the encrypted database.
+    func contactLink(forAccount account: String) -> ContactLink? {
+        guard let data = (try? storage.database.query(
+            "SELECT value FROM kv WHERE key = ?", [.text(Self.contactLinkPrefix + account)]
+        ).first?.first?.data) ?? nil else { return nil }
+        return try? JSONDecoder().decode(ContactLink.self, from: data)
+    }
+
+    /// Records discovery matches (account id → contact). Replaces earlier links
+    /// for those accounts; others are kept.
+    func saveContactLinks(_ links: [String: ContactLink]) {
+        guard !links.isEmpty else { return }
+        for (account, link) in links {
+            guard let data = try? JSONEncoder().encode(link) else { continue }
+            try? storage.database.run("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
+                                      [.text(Self.contactLinkPrefix + account), .blob(data)])
+            nameCache[account] = nil
+            avatarCache[account] = nil
+        }
+        refreshConversations()
+    }
+
+    /// The account whose linked contact has this number (E.164).
+    func account(forLinkedPhone e164: String) -> String? {
+        let rows = (try? storage.database.query(
+            "SELECT key, value FROM kv WHERE key LIKE ?", [.text(Self.contactLinkPrefix + "%")]
+        )) ?? []
+        for row in rows {
+            guard let key = row.first?.string, let data = row.dropFirst().first?.data,
+                  let link = try? JSONDecoder().decode(ContactLink.self, from: data) else { continue }
+            if link.phones.contains(e164) { return String(key.dropFirst(Self.contactLinkPrefix.count)) }
+        }
+        return nil
     }
 
     /// The username only, without nickname or prefix fallback.
@@ -1965,10 +2187,16 @@ final class MessagingService {
         ).first?.first?.data).flatMap { $0 }.flatMap { String(bytes: $0, encoding: .utf8) }
     }
 
+    /// Reserved names are refused, except on the Relay Team account itself,
+    /// which may call itself Relay.
+    func isNameReservedForMe(_ name: String) -> Bool {
+        ReservedNames.isReserved(name) && !RelayTeam.isTeam(credentials.accountId)
+    }
+
     func setMyDisplayName(_ name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         // Peers would blank it anyway (ProfileText.name).
-        guard !trimmed.isEmpty, trimmed != myDisplayName, !ReservedNames.isReserved(trimmed) else { return }
+        guard !trimmed.isEmpty, trimmed != myDisplayName, !isNameReservedForMe(trimmed) else { return }
         try? storage.database.run(
             "INSERT OR REPLACE INTO kv (key, value) VALUES ('me:name', ?)",
             [.blob(Data(trimmed.utf8))]
@@ -1978,9 +2206,13 @@ final class MessagingService {
 
     /// Already downscaled by the caller. Stored locally in kv.
     var myAvatarData: Data? {
-        (try? storage.database.query(
-            "SELECT value FROM kv WHERE key = 'me:avatar'"
-        ).first?.first?.data).flatMap { $0 }
+        try? readMyAvatar()
+    }
+
+    /// Our photo, nil if we have none; throws if the database couldn't be
+    /// read, so a profile isn't sent out without a photo we do have.
+    func readMyAvatar() throws -> Data? {
+        try storage.database.query("SELECT value FROM kv WHERE key = 'me:avatar'").first?.first?.data ?? nil
     }
 
     func setMyAvatarData(_ data: Data?) {
@@ -2001,6 +2233,53 @@ final class MessagingService {
 
     var myLinks: [ProfileLink] {
         Self.decodeLinks(UserDefaults.standard.string(forKey: "my.profile.links"))
+    }
+
+    // MARK: Phone and email on the profile (off unless chosen)
+
+    static let showPhoneKey = "my.profile.showPhone"
+    static let showEmailKey = "my.profile.showEmail"
+    /// The address shared while Show Email is on, taken from the account when
+    /// it's turned on and kept in step when the account's email changes.
+    static let sharedEmailKey = "my.profile.email"
+
+    var showsPhoneOnProfile: Bool { UserDefaults.standard.bool(forKey: Self.showPhoneKey) }
+    var showsEmailOnProfile: Bool { UserDefaults.standard.bool(forKey: Self.showEmailKey) }
+
+    /// What contacts get: "" unless shown, and unless there is one.
+    var myProfilePhone: String {
+        guard showsPhoneOnProfile else { return "" }
+        return ProfileText.phone(UserDefaults.standard.string(forKey: Self.phoneNumberKey) ?? "") ?? ""
+    }
+    var myProfileEmail: String {
+        guard showsEmailOnProfile else { return "" }
+        return ProfileText.email(UserDefaults.standard.string(forKey: Self.sharedEmailKey) ?? "") ?? ""
+    }
+
+    /// Turns showing the phone number or email on the profile on or off;
+    /// contacts get the change with the next profile update.
+    func setProfileContactVisibility(showPhone: Bool, showEmail: Bool, email: String?) {
+        let oldPhone = myProfilePhone, oldEmail = myProfileEmail
+        UserDefaults.standard.set(showPhone, forKey: Self.showPhoneKey)
+        UserDefaults.standard.set(showEmail, forKey: Self.showEmailKey)
+        if let email { UserDefaults.standard.set(email, forKey: Self.sharedEmailKey) }
+        if !showEmail { UserDefaults.standard.removeObject(forKey: Self.sharedEmailKey) }
+        if myProfilePhone != oldPhone || myProfileEmail != oldEmail { bumpMyProfileRevision() }
+    }
+
+    /// The account's phone number or email changed (or went): contacts who
+    /// were shown the old one get the new one, or none.
+    func accountContactChanged(email: String?? = .none) {
+        let oldEmail = myProfileEmail
+        if case .some(let newEmail) = email {
+            if let newEmail, showsEmailOnProfile {
+                UserDefaults.standard.set(newEmail, forKey: Self.sharedEmailKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.sharedEmailKey)
+                UserDefaults.standard.set(false, forKey: Self.showEmailKey)
+            }
+        }
+        if showsPhoneOnProfile || myProfileEmail != oldEmail { bumpMyProfileRevision() }
     }
 
     /// Bumps the profile revision if anything changed, so peers get the update.
@@ -2060,7 +2339,7 @@ final class MessagingService {
             .compactMap { $0.groupId }
             .compactMap { try? storage.messages.group(id: $0) }
             .flatMap { $0.members }
-        let excluded: Set<String> = [credentials.accountId, relayOfficialAccount]
+        let excluded: Set<String> = [credentials.accountId, Self.relayLocalAccount]
         let allPeers = Set(dmPeers + groupMembers)
             .filter { !excluded.contains($0) && !isBlocked($0) }
         guard !allPeers.isEmpty else { return }
@@ -2095,7 +2374,10 @@ final class MessagingService {
             let profileKey = myProfileKey
             content.profile.profileKey = profileKey
             content.profile.wantsProfile = peerProfileKey(account) == nil
+            content.profile.status = myStatus
             content.profile.bio = myBio
+            content.profile.phone = myProfilePhone
+            content.profile.email = myProfileEmail
             content.profile.links = myLinks.map {
                 var l = Relay_Content_ProfileLink()
                 l.label = $0.label
@@ -2155,7 +2437,9 @@ final class MessagingService {
 
     /// Uploads the avatar once per revision and caches the pointer.
     private func currentAvatarPointer() async throws -> Relay_Content_AttachmentPointer? {
-        guard let data = myAvatarData else { return nil }
+        // Throws on a failed read, so the send waits rather than telling every
+        // contact we removed our photo.
+        guard let data = try readMyAvatar() else { return nil }
         let rev = myProfileRevision
         // The relay deletes attachments after 14 days, so an older upload is
         // made again rather than handed out dead.
@@ -2238,7 +2522,8 @@ final class MessagingService {
                 avatarId: avatarId, avatarData: avatarData, revision: revisionToStore,
                 status: profile.status.isEmpty ? nil : profile.status,
                 bio: profile.bio.isEmpty ? nil : profile.bio,
-                linksJSON: linksJSON.isEmpty ? nil : linksJSON
+                linksJSON: linksJSON.isEmpty ? nil : linksJSON,
+                phone: profile.phone, email: profile.email
             )
         } catch {
             log.error("applyPeerProfile: upsertProfile failed: \(error)")
@@ -2283,7 +2568,8 @@ final class MessagingService {
                 revision: max(profile.timestamp, existing?.revision ?? 0),
                 status: status.isEmpty ? nil : status,
                 bio: bio.isEmpty ? nil : bio,
-                linksJSON: linksJSON.isEmpty ? nil : linksJSON
+                linksJSON: linksJSON.isEmpty ? nil : linksJSON,
+                phone: ProfileText.phone(profile.phone), email: ProfileText.email(profile.email)
             )
         } catch {
             log.error("applyFetchedProfile: upsertProfile failed: \(error)")
@@ -2298,6 +2584,17 @@ final class MessagingService {
     func peerStatus(forAccount account: String) -> String {
         if account == credentials.accountId { return "" }
         return ((try? storage.messages.peerProfile(account: account)) ?? nil)?.status ?? ""
+    }
+
+    /// The phone number and email a contact shows on their profile.
+    func peerPhone(forAccount account: String) -> String? {
+        if account == credentials.accountId { return myProfilePhone.isEmpty ? nil : myProfilePhone }
+        return ((try? storage.messages.peerProfile(account: account)) ?? nil)?.phone
+    }
+
+    func peerEmail(forAccount account: String) -> String? {
+        if account == credentials.accountId { return myProfileEmail.isEmpty ? nil : myProfileEmail }
+        return ((try? storage.messages.peerProfile(account: account)) ?? nil)?.email
     }
 
     func peerBio(forAccount account: String) -> String {
@@ -2315,7 +2612,17 @@ final class MessagingService {
         // Our own avatar is in kv, not the profiles table.
         if account == credentials.accountId { return myAvatarData }
         if avatarCache.keys.contains(account) { return avatarCache[account] ?? nil }
-        let data = ((try? storage.messages.peerProfile(account: account)) ?? nil)?.avatarData
+        // Their Relay profile photo first, then the photo in the user's Contacts.
+        let profile: StoredProfile?
+        do {
+            profile = try storage.messages.peerProfile(account: account)
+        } catch {
+            // A failed read (the extension holding the database, say) isn't
+            // "no photo": don't remember it, or the photo stays gone until
+            // they change their profile.
+            return contactLink(forAccount: account)?.thumbnail
+        }
+        let data = profile?.avatarData ?? contactLink(forAccount: account)?.thumbnail
         if avatarCache.count >= 200 { avatarCache.removeAll() }
         avatarCache[account] = data
         return data
@@ -3544,8 +3851,11 @@ final class MessagingService {
         var failed = skipped
         for (route, blob) in zip(routes, blobs) where !failed.contains(route.member) {
             do {
+                let wrapped = try await addEnvelopeLayer(
+                    blob, account: route.member, deviceId: route.address.deviceId, accessKey: route.accessKey
+                )
                 _ = try await api.sendSealed(
-                    mailboxId: route.mailbox, type: .message, content: blob,
+                    mailboxId: route.mailbox, type: .message, content: wrapped,
                     accessKey: route.accessKey, ephemeral: false, clientTimestamp: timestamp
                 )
             } catch {
@@ -3606,7 +3916,7 @@ final class MessagingService {
     /// A group id must be a random UUID that can't be mistaken for an account:
     /// group and 1:1 conversations share one key space.
     static func isValidGroupId(_ id: String, ownAccount: String) -> Bool {
-        UUID(uuidString: id) != nil && id != ownAccount && id != relayOfficialAccount
+        UUID(uuidString: id) != nil && id != ownAccount && id != relayLocalAccount && !RelayTeam.isTeam(id)
     }
 
     private func sendGroupUpdateCustom(
@@ -4308,7 +4618,16 @@ final class MessagingService {
         // Receipts (silent) and typing (ephemeral) carry nothing; they may go
         // out while a safety-number change is pending.
         if !ephemeral && !silent {
-            try requireAcknowledgedIdentity(forPeer: account)
+            do {
+                try requireAcknowledgedIdentity(forPeer: account)
+            } catch is SafetyNumberChangedError {
+                // Someone signed out everywhere has no key to check: the
+                // refresh throws "no devices" and the message waits; the check
+                // runs again when they sign in. Otherwise the refresh may let
+                // the key directory confirm the new key.
+                try await refreshSessions(withPeer: account)
+                try requireAcknowledgedIdentity(forPeer: account)
+            }
         }
         // Pad ephemeral frames too, so size doesn't reveal the message kind.
         let payloadPlaintext = try ContentPadding.pad(plaintext)
@@ -4440,7 +4759,16 @@ final class MessagingService {
             if !(try engine.hasSession(with: address)) {
                 try await refreshSessions(withPeer: account)
             }
-            let sealed = try engine.sealedEncrypt(plaintext, for: address, senderCertificate: certificate)
+            let sealed: Data
+            do {
+                sealed = try await addEnvelopeLayer(
+                    try engine.sealedEncrypt(plaintext, for: address, senderCertificate: certificate),
+                    account: account, deviceId: device.id, accessKey: accessKey
+                )
+            } catch is EnvelopeKeyMissing {
+                failed.append(device)
+                continue
+            }
             do {
                 _ = try await api.sendSealed(
                     mailboxId: mailboxId,
@@ -4721,7 +5049,7 @@ final class MessagingService {
         Task { await markVisibleMessagesRead(in: conversationId) }
         // The official Relay chat and Note to Self have no real peer to poll,
         // pre-warm a session with, or send a profile to.
-        let localOnlyPeers: Set<String> = [relayOfficialAccount, noteToSelfAccount]
+        let localOnlyPeers: Set<String> = [Self.relayLocalAccount, noteToSelfAccount]
         if let peer = resolvedPeerAccount(for: conversationId), localOnlyPeers.contains(peer) {
             stopPresencePolling()
             return
@@ -4797,7 +5125,7 @@ final class MessagingService {
         // System lines and the Relay chat have nobody to receipt.
         let receiptable = unread.filter { $0.senderAccount != Self.systemSender }
         let peer = try? peerAccount(for: conversationId)
-        let hasRealPeer = peer != relayOfficialAccount && peer != noteToSelfAccount
+        let hasRealPeer = peer != Self.relayLocalAccount && peer != noteToSelfAccount
         // Our other devices mark the chat read too, whatever the receipt setting.
         if hasRealPeer, let upTo = unread.map(\.timestamp).max() {
             var sync = Relay_Content_Content()
@@ -5059,7 +5387,7 @@ final class MessagingService {
     func effectiveScreenHidden(_ conversationId: String) -> Bool {
         if let group = group(for: conversationId) { return group.screenSecurity }
         guard let conv = conversations.first(where: { $0.id == conversationId }) else { return true }
-        if conv.peerAccount == noteToSelfAccount || conv.peerAccount == relayOfficialAccount { return false }
+        if conv.peerAccount == noteToSelfAccount || isRelayOfficial(conv.peerAccount) { return false }
         return conv.screenSecurity || conv.peerScreenSecurity
     }
 
@@ -5105,7 +5433,7 @@ final class MessagingService {
     /// Sent regardless of the hide setting.
     func sendScreenshotAlert(conversationId: String) {
         guard let conv = conversations.first(where: { $0.id == conversationId }) else { return }
-        if conv.peerAccount == noteToSelfAccount || conv.peerAccount == relayOfficialAccount { return }
+        if conv.peerAccount == noteToSelfAccount || conv.peerAccount == Self.relayLocalAccount { return }
         let ts = Int64(Date().timeIntervalSince1970 * 1000)
         var content = Relay_Content_Content()
         content.screenshot.timestamp = ts
@@ -5249,14 +5577,28 @@ final class MessagingService {
 
     // MARK: - Official Relay account
 
-    /// Local and read-only. Posts a welcome on first creation.
+    /// The official Relay chat, made if needed. Posts a welcome on first
+    /// creation. Once the Relay Team account exists, the local chat moves to
+    /// it, notices included, and can be replied to.
     @discardableResult
     func ensureRelayAccount() -> String {
+        if relayTeamChat {
+            _ = try? storage.messages.rekeyConversation(fromPeer: Self.relayLocalAccount, toPeer: relayOfficialAccount)
+        }
         guard let id = try? storage.messages.conversation(
             withPeer: relayOfficialAccount, username: Self.relayOfficialUsername
         ) else { return "" }
-        // The Relay chat holds only Relay notices; strip stray system lines.
-        if let existing = try? allMessages(in: id) {
+        if relayTeamChat {
+            try? storage.messages.setConversationAccepted(id, accepted: true)
+            if !UserDefaults.standard.bool(forKey: "relay.official.teamIntro") {
+                UserDefaults.standard.set(true, forKey: "relay.official.teamIntro")
+                UserDefaults.standard.set(true, forKey: "relay.official.welcomed")
+                insertRelayMessage(
+                    "You can now message the Relay team here. Ask a question, follow up on a report, or tell us something's wrong. Messages in this chat are end-to-end encrypted like any other chat, and only the Relay team can read them. The ✓ means it's really Relay: no other account can show it.",
+                    conversationId: id)
+            }
+        } else if let existing = try? allMessages(in: id) {
+            // The local Relay chat holds only Relay notices; strip stray system lines.
             for m in existing where m.senderAccount == Self.systemSender {
                 try? storage.messages.deleteMessage(id: m.id)
             }
@@ -5633,6 +5975,11 @@ final class MessagingService {
         let current = Set(try storage.signalStore.identityKeys(address: peer))
         guard !current.isEmpty else { return }
         try acknowledgeIdentities(current, forPeer: peer)
+        // Messages held for them can go now (accepted, scanned, or confirmed
+        // by the key directory).
+        if waitingSends().contains(where: { $0.peer == peer }) {
+            Task { await self.resendWaitingSends(peer: peer, force: true) }
+        }
     }
 
     /// The key directory just confirmed `key` as `peer`'s published key. If
@@ -5694,7 +6041,7 @@ final class MessagingService {
             recipients = group.members.filter { $0 != credentials.accountId && !isBlocked($0) }
             syncPeer = group.id
         } else if let peer = resolvedPeerAccount(for: conversationId),
-                  peer != noteToSelfAccount, peer != relayOfficialAccount,
+                  peer != noteToSelfAccount, peer != Self.relayLocalAccount,
                   !(ephemeral && isBlocked(peer)) {
             recipients = [peer]
             syncPeer = peer
@@ -5989,6 +6336,11 @@ final class MessagingService {
         typingSenders.removeValue(forKey: conversationId)
     }
 
+    /// The 1:1 chat with `account`, if there is one.
+    func directConversationId(withPeer account: String) -> String? {
+        conversations.first { $0.peerAccount == account && $0.groupId == nil }?.id
+    }
+
     private func existingConversation(withPeer account: String) -> String? {
         try? storage.database.query(
             "SELECT id FROM conversations WHERE peer_account = ?", [.text(account)]
@@ -5996,6 +6348,108 @@ final class MessagingService {
     }
 
     // MARK: - Peer device bookkeeping
+
+    // MARK: Post-quantum envelope layer
+
+    /// A peer device that has published an envelope key before has none now
+    /// (or only one with a bad signature): never fall back to the bare sealed
+    /// message, or the relay could strip keys to undo the layer.
+    nonisolated struct EnvelopeKeyMissing: Error {}
+
+    private struct PeerEnvelopeKeys: Codable {
+        struct Key: Codable { let keyId: UInt32; let publicKey: Data }
+        var fetchedAt: Date
+        var keys: [UInt32: Key]
+        /// Devices that have had a valid key; they must always get the layer.
+        var required: Set<UInt32>
+    }
+
+    /// Envelope keys are refetched after this long, so a peer's rotation
+    /// reaches us well within the 30 days their replaced key stays usable.
+    private static let envelopeKeysMaxAge: TimeInterval = 3 * 24 * 3600
+    /// A device without a key (an older build) is looked up again after this.
+    private static let envelopeKeysMissingRetry: TimeInterval = 3600
+    /// When a fetch last failed, per account; fetches pause for ten minutes.
+    private var envelopeKeyFetchFailedAt: [String: Date] = [:]
+
+    /// Wraps a sealed-sender message for one peer device in the post-quantum
+    /// envelope layer, when that device has published a key.
+    private func addEnvelopeLayer(_ sealed: Data, account: String, deviceId: UInt32, accessKey: Data) async throws -> Data {
+        var cache = peerEnvelopeKeys(account)
+        let age = cache.map { Date().timeIntervalSince($0.fetchedAt) } ?? .infinity
+        if age > Self.envelopeKeysMaxAge || (cache?.keys[deviceId] == nil && age > Self.envelopeKeysMissingRetry) {
+            cache = await refreshPeerEnvelopeKeys(account, accessKey: accessKey) ?? cache
+        }
+        if let key = cache?.keys[deviceId] {
+            return try PQEnvelope.seal(sealed, toPublicKey: key.publicKey, keyId: key.keyId)
+        }
+        if cache?.required.contains(deviceId) == true {
+            // Look once more right away before giving up on this device.
+            if age <= Self.envelopeKeysMissingRetry, let fresh = await refreshPeerEnvelopeKeys(account, accessKey: accessKey),
+               let key = fresh.keys[deviceId] {
+                return try PQEnvelope.seal(sealed, toPublicKey: key.publicKey, keyId: key.keyId)
+            }
+            log.warning("peer device lost its envelope key; not sending without the layer")
+            throw EnvelopeKeyMissing()
+        }
+        return sealed
+    }
+
+    private func peerEnvelopeKeys(_ account: String) -> PeerEnvelopeKeys? {
+        guard let data = (try? storage.database.query(
+            "SELECT value FROM kv WHERE key = ?", [.text("peer-envkeys:\(account)")]
+        ).first?.first?.data) ?? nil else { return nil }
+        return try? JSONDecoder().decode(PeerEnvelopeKeys.self, from: data)
+    }
+
+    /// Fetches and checks a peer's envelope keys; nil if the fetch failed.
+    /// Only keys signed by the identity key we hold for the peer are kept.
+    private func refreshPeerEnvelopeKeys(_ account: String, accessKey: Data) async -> PeerEnvelopeKeys? {
+        if let failedAt = envelopeKeyFetchFailedAt[account], Date().timeIntervalSince(failedAt) < 600 { return nil }
+        let fetched: [RelayAPIClient.EnvelopeKey]
+        do {
+            fetched = try await api.fetchEnvelopeKeys(account: account, accessKey: accessKey)
+            envelopeKeyFetchFailedAt[account] = nil
+        } catch {
+            envelopeKeyFetchFailedAt[account] = Date()
+            log.info("envelope key fetch failed: \(error)")
+            return nil
+        }
+        var entry = PeerEnvelopeKeys(fetchedAt: Date(), keys: [:], required: peerEnvelopeKeys(account)?.required ?? [])
+        for key in fetched {
+            guard let address = try? ProtocolAddress(name: account, deviceId: key.deviceId),
+                  key.publicKey.count == PQEnvelope.publicKeyLength,
+                  engine.verifyPeerIdentitySignature(
+                    key.signature, message: PQEnvelope.signedMessage(keyId: key.keyId, publicKey: key.publicKey),
+                    from: address) else {
+                log.warning("envelope key with a bad signature ignored")
+                continue
+            }
+            entry.keys[key.deviceId] = .init(keyId: key.keyId, publicKey: key.publicKey)
+            entry.required.insert(key.deviceId)
+        }
+        if let data = try? JSONEncoder().encode(entry) {
+            try? storage.database.run("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
+                                      [.text("peer-envkeys:\(account)"), .blob(data)])
+        }
+        return entry
+    }
+
+    /// Makes (or rotates) this device's envelope key and publishes it when the
+    /// relay doesn't have it yet. Run each time the socket connects.
+    private func publishEnvelopeKeyIfNeeded() async {
+        do {
+            let keys = EnvelopeKeys(storage: storage)
+            let current = try keys.current()
+            guard current.needsUpload else { return }
+            let signature = try engine.signWithIdentity(
+                PQEnvelope.signedMessage(keyId: current.keyId, publicKey: current.publicKey))
+            try await api.uploadEnvelopeKey(keyId: current.keyId, publicKey: current.publicKey, signature: signature)
+            try keys.markPublished(current.keyId)
+        } catch {
+            log.warning("envelope key publish failed: \(error)")
+        }
+    }
 
     private struct PeerDevice: Codable {
         let id: UInt32
@@ -6147,7 +6601,7 @@ final class MessagingService {
             nameComponents: nil,
             displayName: name,
             image: avatarImage,
-            contactIdentifier: nil,
+            contactIdentifier: contactLink(forAccount: account)?.contactId,
             customIdentifier: conversationId
         )
         let intent = INSendMessageIntent(

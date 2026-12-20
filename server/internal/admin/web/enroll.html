@@ -1,0 +1,12 @@
+{{template "head" "Add a passkey"}}
+<script src="/static/webauthn.js" defer></script>
+</head>
+<body class="narrow">
+<main>
+  <h1>Add an admin passkey</h1>
+  <p class="muted">For <strong>{{.Email}}</strong>. Use the link <code>relayadmin enroll</code> printed; it works once, for 10 minutes.</p>
+  <button id="go" data-flow="enroll" type="button">Add passkey</button>
+  <p id="message" class="message" role="status"></p>
+</main>
+</body>
+</html>

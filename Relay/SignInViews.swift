@@ -296,6 +296,10 @@ struct PhoneSignInView: View {
                         .monospacedDigit()
                         .foregroundStyle(.white)
                         .tint(.white)
+                    PhoneFromContactsButton(tint: .white.opacity(0.7)) { picked, national in
+                        if let picked { country = picked }
+                        number = national
+                    }
                 }
                 .contentShape(.rect)
                 .onTapGesture { focused = .number }

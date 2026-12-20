@@ -30,6 +30,33 @@ private func entry(_ message: String, at date: Date = Date()) -> DebugLogEntry {
 }
 
 struct DebugLogStoreTests {
+    @Test(arguments: [false, true])
+    func migratesEitherVersion28Database(hadDebugLog: Bool) throws {
+        let storage = try makeStore()
+        let db = storage.database
+        try db.run("INSERT INTO profiles (account_id, display_name) VALUES ('peer', 'Peer');")
+        if hadDebugLog {
+            try db.run("ALTER TABLE profiles DROP COLUMN phone;")
+            try db.run("ALTER TABLE profiles DROP COLUMN email;")
+            try storage.debugLog.append([entry("before migration")])
+        } else {
+            try db.run("DROP TABLE debug_log;")
+            try db.run("UPDATE profiles SET phone = '123', email = 'peer@example.test';")
+        }
+        try db.run("PRAGMA user_version = 28;")
+
+        try Schema.migrate(db)
+
+        #expect(try Schema.userVersion(db) == 29)
+        let profile = try #require(try db.query(
+            "SELECT display_name, phone, email FROM profiles WHERE account_id = 'peer';"
+        ).first)
+        #expect(profile.map(\.string) == ["Peer", hadDebugLog ? nil : "123", hadDebugLog ? nil : "peer@example.test"])
+        try storage.debugLog.append([entry("after migration")])
+        let messages = try storage.debugLog.entries().map(\.message)
+        #expect(messages == (hadDebugLog ? ["before migration", "after migration"] : ["after migration"]))
+    }
+
     @Test func entriesComeBackOldestFirst() throws {
         let log = try makeStore().debugLog
         try log.append([entry("one"), entry("two")])

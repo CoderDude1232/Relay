@@ -192,7 +192,7 @@ func (x DeviceListChanged_Action) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DeviceListChanged_Action.Descriptor instead.
 func (DeviceListChanged_Action) EnumDescriptor() ([]byte, []int) {
-	return file_relay_proto_rawDescGZIP(), []int{7, 0}
+	return file_relay_proto_rawDescGZIP(), []int{8, 0}
 }
 
 type ClientFrame struct {
@@ -516,6 +516,7 @@ type ServerFrame struct {
 	//	*ServerFrame_Nuke
 	//	*ServerFrame_DeviceListChanged
 	//	*ServerFrame_AccountNotice
+	//	*ServerFrame_ReportUpdate
 	Payload       isServerFrame_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -612,6 +613,15 @@ func (x *ServerFrame) GetAccountNotice() *AccountNotice {
 	return nil
 }
 
+func (x *ServerFrame) GetReportUpdate() *ReportUpdate {
+	if x != nil {
+		if x, ok := x.Payload.(*ServerFrame_ReportUpdate); ok {
+			return x.ReportUpdate
+		}
+	}
+	return nil
+}
+
 type isServerFrame_Payload interface {
 	isServerFrame_Payload()
 }
@@ -653,6 +663,14 @@ type ServerFrame_AccountNotice struct {
 	AccountNotice *AccountNotice `protobuf:"bytes,6,opt,name=account_notice,json=accountNotice,proto3,oneof"`
 }
 
+type ServerFrame_ReportUpdate struct {
+	// An update from the Relay team on a report this account filed (set in
+	// the admin panel). Stored for offline devices like AccountNotice. Not
+	// end-to-end encrypted: the relay holds the report anyway. It carries no
+	// report content, only which report and where it stands.
+	ReportUpdate *ReportUpdate `protobuf:"bytes,7,opt,name=report_update,json=reportUpdate,proto3,oneof"`
+}
+
 func (*ServerFrame_SendResponse) isServerFrame_Payload() {}
 
 func (*ServerFrame_Envelope) isServerFrame_Payload() {}
@@ -664,6 +682,82 @@ func (*ServerFrame_Nuke) isServerFrame_Payload() {}
 func (*ServerFrame_DeviceListChanged) isServerFrame_Payload() {}
 
 func (*ServerFrame_AccountNotice) isServerFrame_Payload() {}
+
+func (*ServerFrame_ReportUpdate) isServerFrame_Payload() {}
+
+type ReportUpdate struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The report's reference: the first 8 hex digits of its id, upper case.
+	ReportRef string `protobuf:"bytes,1,opt,name=report_ref,json=reportRef,proto3" json:"report_ref,omitempty"`
+	// reviewing, actioned or no_action. Clients show a generic update for
+	// statuses they don't know.
+	Status string `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	// The reported account's username when the update was sent; "" if it has
+	// none (or was deleted).
+	ReportedUsername string `protobuf:"bytes,3,opt,name=reported_username,json=reportedUsername,proto3" json:"reported_username,omitempty"`
+	// When the update was sent (relay clock, ms).
+	TimeMs        int64 `protobuf:"varint,4,opt,name=time_ms,json=timeMs,proto3" json:"time_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportUpdate) Reset() {
+	*x = ReportUpdate{}
+	mi := &file_relay_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportUpdate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportUpdate) ProtoMessage() {}
+
+func (x *ReportUpdate) ProtoReflect() protoreflect.Message {
+	mi := &file_relay_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportUpdate.ProtoReflect.Descriptor instead.
+func (*ReportUpdate) Descriptor() ([]byte, []int) {
+	return file_relay_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *ReportUpdate) GetReportRef() string {
+	if x != nil {
+		return x.ReportRef
+	}
+	return ""
+}
+
+func (x *ReportUpdate) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *ReportUpdate) GetReportedUsername() string {
+	if x != nil {
+		return x.ReportedUsername
+	}
+	return ""
+}
+
+func (x *ReportUpdate) GetTimeMs() int64 {
+	if x != nil {
+		return x.TimeMs
+	}
+	return 0
+}
 
 type AccountNotice struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -679,7 +773,7 @@ type AccountNotice struct {
 
 func (x *AccountNotice) Reset() {
 	*x = AccountNotice{}
-	mi := &file_relay_proto_msgTypes[5]
+	mi := &file_relay_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -691,7 +785,7 @@ func (x *AccountNotice) String() string {
 func (*AccountNotice) ProtoMessage() {}
 
 func (x *AccountNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_proto_msgTypes[5]
+	mi := &file_relay_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -704,7 +798,7 @@ func (x *AccountNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountNotice.ProtoReflect.Descriptor instead.
 func (*AccountNotice) Descriptor() ([]byte, []int) {
-	return file_relay_proto_rawDescGZIP(), []int{5}
+	return file_relay_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *AccountNotice) GetKind() string {
@@ -740,7 +834,7 @@ type NukeCommand struct {
 
 func (x *NukeCommand) Reset() {
 	*x = NukeCommand{}
-	mi := &file_relay_proto_msgTypes[6]
+	mi := &file_relay_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -752,7 +846,7 @@ func (x *NukeCommand) String() string {
 func (*NukeCommand) ProtoMessage() {}
 
 func (x *NukeCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_proto_msgTypes[6]
+	mi := &file_relay_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -765,7 +859,7 @@ func (x *NukeCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NukeCommand.ProtoReflect.Descriptor instead.
 func (*NukeCommand) Descriptor() ([]byte, []int) {
-	return file_relay_proto_rawDescGZIP(), []int{6}
+	return file_relay_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *NukeCommand) GetAccountId() string {
@@ -814,7 +908,7 @@ type DeviceListChanged struct {
 
 func (x *DeviceListChanged) Reset() {
 	*x = DeviceListChanged{}
-	mi := &file_relay_proto_msgTypes[7]
+	mi := &file_relay_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -826,7 +920,7 @@ func (x *DeviceListChanged) String() string {
 func (*DeviceListChanged) ProtoMessage() {}
 
 func (x *DeviceListChanged) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_proto_msgTypes[7]
+	mi := &file_relay_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -839,7 +933,7 @@ func (x *DeviceListChanged) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeviceListChanged.ProtoReflect.Descriptor instead.
 func (*DeviceListChanged) Descriptor() ([]byte, []int) {
-	return file_relay_proto_rawDescGZIP(), []int{7}
+	return file_relay_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *DeviceListChanged) GetAction() DeviceListChanged_Action {
@@ -873,7 +967,7 @@ type SendResponse struct {
 
 func (x *SendResponse) Reset() {
 	*x = SendResponse{}
-	mi := &file_relay_proto_msgTypes[8]
+	mi := &file_relay_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -885,7 +979,7 @@ func (x *SendResponse) String() string {
 func (*SendResponse) ProtoMessage() {}
 
 func (x *SendResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_proto_msgTypes[8]
+	mi := &file_relay_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -898,7 +992,7 @@ func (x *SendResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendResponse.ProtoReflect.Descriptor instead.
 func (*SendResponse) Descriptor() ([]byte, []int) {
-	return file_relay_proto_rawDescGZIP(), []int{8}
+	return file_relay_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *SendResponse) GetReplyTo() uint64 {
@@ -961,7 +1055,7 @@ type Envelope struct {
 
 func (x *Envelope) Reset() {
 	*x = Envelope{}
-	mi := &file_relay_proto_msgTypes[9]
+	mi := &file_relay_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -973,7 +1067,7 @@ func (x *Envelope) String() string {
 func (*Envelope) ProtoMessage() {}
 
 func (x *Envelope) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_proto_msgTypes[9]
+	mi := &file_relay_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -986,7 +1080,7 @@ func (x *Envelope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Envelope.ProtoReflect.Descriptor instead.
 func (*Envelope) Descriptor() ([]byte, []int) {
-	return file_relay_proto_rawDescGZIP(), []int{9}
+	return file_relay_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Envelope) GetId() string {
@@ -1053,7 +1147,7 @@ type QueueEmpty struct {
 
 func (x *QueueEmpty) Reset() {
 	*x = QueueEmpty{}
-	mi := &file_relay_proto_msgTypes[10]
+	mi := &file_relay_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1065,7 +1159,7 @@ func (x *QueueEmpty) String() string {
 func (*QueueEmpty) ProtoMessage() {}
 
 func (x *QueueEmpty) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_proto_msgTypes[10]
+	mi := &file_relay_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1078,7 +1172,7 @@ func (x *QueueEmpty) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueueEmpty.ProtoReflect.Descriptor instead.
 func (*QueueEmpty) Descriptor() ([]byte, []int) {
-	return file_relay_proto_rawDescGZIP(), []int{10}
+	return file_relay_proto_rawDescGZIP(), []int{11}
 }
 
 var File_relay_proto protoreflect.FileDescriptor
@@ -1106,7 +1200,7 @@ const file_relay_proto_rawDesc = "" +
 	"\n" +
 	"AckRequest\x12\x1f\n" +
 	"\venvelope_id\x18\x01 \x01(\tR\n" +
-	"envelopeId\"\x80\x03\n" +
+	"envelopeId\"\xbf\x03\n" +
 	"\vServerFrame\x12=\n" +
 	"\rsend_response\x18\x01 \x01(\v2\x16.relay.v1.SendResponseH\x00R\fsendResponse\x120\n" +
 	"\benvelope\x18\x02 \x01(\v2\x12.relay.v1.EnvelopeH\x00R\benvelope\x127\n" +
@@ -1114,8 +1208,15 @@ const file_relay_proto_rawDesc = "" +
 	"queueEmpty\x12+\n" +
 	"\x04nuke\x18\x04 \x01(\v2\x15.relay.v1.NukeCommandH\x00R\x04nuke\x12M\n" +
 	"\x13device_list_changed\x18\x05 \x01(\v2\x1b.relay.v1.DeviceListChangedH\x00R\x11deviceListChanged\x12@\n" +
-	"\x0eaccount_notice\x18\x06 \x01(\v2\x17.relay.v1.AccountNoticeH\x00R\raccountNoticeB\t\n" +
-	"\apayload\"<\n" +
+	"\x0eaccount_notice\x18\x06 \x01(\v2\x17.relay.v1.AccountNoticeH\x00R\raccountNotice\x12=\n" +
+	"\rreport_update\x18\a \x01(\v2\x16.relay.v1.ReportUpdateH\x00R\freportUpdateB\t\n" +
+	"\apayload\"\x8b\x01\n" +
+	"\fReportUpdate\x12\x1d\n" +
+	"\n" +
+	"report_ref\x18\x01 \x01(\tR\treportRef\x12\x16\n" +
+	"\x06status\x18\x02 \x01(\tR\x06status\x12+\n" +
+	"\x11reported_username\x18\x03 \x01(\tR\x10reportedUsername\x12\x17\n" +
+	"\atime_ms\x18\x04 \x01(\x03R\x06timeMs\"<\n" +
 	"\rAccountNotice\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x17\n" +
 	"\atime_ms\x18\x02 \x01(\x03R\x06timeMs\"\xc5\x01\n" +
@@ -1178,7 +1279,7 @@ func file_relay_proto_rawDescGZIP() []byte {
 }
 
 var file_relay_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_relay_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_relay_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_relay_proto_goTypes = []any{
 	(CiphertextType)(0),           // 0: relay.v1.CiphertextType
 	(SendStatus)(0),               // 1: relay.v1.SendStatus
@@ -1188,32 +1289,34 @@ var file_relay_proto_goTypes = []any{
 	(*DeviceMessage)(nil),         // 5: relay.v1.DeviceMessage
 	(*AckRequest)(nil),            // 6: relay.v1.AckRequest
 	(*ServerFrame)(nil),           // 7: relay.v1.ServerFrame
-	(*AccountNotice)(nil),         // 8: relay.v1.AccountNotice
-	(*NukeCommand)(nil),           // 9: relay.v1.NukeCommand
-	(*DeviceListChanged)(nil),     // 10: relay.v1.DeviceListChanged
-	(*SendResponse)(nil),          // 11: relay.v1.SendResponse
-	(*Envelope)(nil),              // 12: relay.v1.Envelope
-	(*QueueEmpty)(nil),            // 13: relay.v1.QueueEmpty
+	(*ReportUpdate)(nil),          // 8: relay.v1.ReportUpdate
+	(*AccountNotice)(nil),         // 9: relay.v1.AccountNotice
+	(*NukeCommand)(nil),           // 10: relay.v1.NukeCommand
+	(*DeviceListChanged)(nil),     // 11: relay.v1.DeviceListChanged
+	(*SendResponse)(nil),          // 12: relay.v1.SendResponse
+	(*Envelope)(nil),              // 13: relay.v1.Envelope
+	(*QueueEmpty)(nil),            // 14: relay.v1.QueueEmpty
 }
 var file_relay_proto_depIdxs = []int32{
 	4,  // 0: relay.v1.ClientFrame.send:type_name -> relay.v1.SendRequest
 	6,  // 1: relay.v1.ClientFrame.ack:type_name -> relay.v1.AckRequest
 	5,  // 2: relay.v1.SendRequest.messages:type_name -> relay.v1.DeviceMessage
 	0,  // 3: relay.v1.DeviceMessage.type:type_name -> relay.v1.CiphertextType
-	11, // 4: relay.v1.ServerFrame.send_response:type_name -> relay.v1.SendResponse
-	12, // 5: relay.v1.ServerFrame.envelope:type_name -> relay.v1.Envelope
-	13, // 6: relay.v1.ServerFrame.queue_empty:type_name -> relay.v1.QueueEmpty
-	9,  // 7: relay.v1.ServerFrame.nuke:type_name -> relay.v1.NukeCommand
-	10, // 8: relay.v1.ServerFrame.device_list_changed:type_name -> relay.v1.DeviceListChanged
-	8,  // 9: relay.v1.ServerFrame.account_notice:type_name -> relay.v1.AccountNotice
-	2,  // 10: relay.v1.DeviceListChanged.action:type_name -> relay.v1.DeviceListChanged.Action
-	1,  // 11: relay.v1.SendResponse.status:type_name -> relay.v1.SendStatus
-	0,  // 12: relay.v1.Envelope.type:type_name -> relay.v1.CiphertextType
-	13, // [13:13] is the sub-list for method output_type
-	13, // [13:13] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	12, // 4: relay.v1.ServerFrame.send_response:type_name -> relay.v1.SendResponse
+	13, // 5: relay.v1.ServerFrame.envelope:type_name -> relay.v1.Envelope
+	14, // 6: relay.v1.ServerFrame.queue_empty:type_name -> relay.v1.QueueEmpty
+	10, // 7: relay.v1.ServerFrame.nuke:type_name -> relay.v1.NukeCommand
+	11, // 8: relay.v1.ServerFrame.device_list_changed:type_name -> relay.v1.DeviceListChanged
+	9,  // 9: relay.v1.ServerFrame.account_notice:type_name -> relay.v1.AccountNotice
+	8,  // 10: relay.v1.ServerFrame.report_update:type_name -> relay.v1.ReportUpdate
+	2,  // 11: relay.v1.DeviceListChanged.action:type_name -> relay.v1.DeviceListChanged.Action
+	1,  // 12: relay.v1.SendResponse.status:type_name -> relay.v1.SendStatus
+	0,  // 13: relay.v1.Envelope.type:type_name -> relay.v1.CiphertextType
+	14, // [14:14] is the sub-list for method output_type
+	14, // [14:14] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_relay_proto_init() }
@@ -1232,6 +1335,7 @@ func file_relay_proto_init() {
 		(*ServerFrame_Nuke)(nil),
 		(*ServerFrame_DeviceListChanged)(nil),
 		(*ServerFrame_AccountNotice)(nil),
+		(*ServerFrame_ReportUpdate)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1239,7 +1343,7 @@ func file_relay_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_relay_proto_rawDesc), len(file_relay_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   11,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

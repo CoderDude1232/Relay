@@ -34,6 +34,7 @@ import (
 	"github.com/relayapp/relay-server/internal/history"
 	"github.com/relayapp/relay-server/internal/hub"
 	"github.com/relayapp/relay-server/internal/idtoken"
+	"github.com/relayapp/relay-server/internal/inbox"
 	"github.com/relayapp/relay-server/internal/kt"
 	"github.com/relayapp/relay-server/internal/limitkey"
 	"github.com/relayapp/relay-server/internal/mail"
@@ -46,6 +47,12 @@ import (
 )
 
 type Server struct {
+	// inbox pulls and answers the domain's mail (admin socket only; nil = off).
+	inbox *inbox.Inbox
+	// deviceCheck reads and sets Apple DeviceCheck bits for device bans; nil
+	// when not configured (bans then cover identifiers only).
+	deviceCheck        DeviceChecker
+	requireDeviceCheck bool
 	// kt is the key transparency directory; nil when not configured.
 	kt             *kt.Directory
 	ktEndorsements []kt.Endorsement
@@ -380,9 +387,9 @@ func (s *Server) reindexAccount(accountID string) {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/accounts", s.handleCreateAccount)
-	mux.HandleFunc("POST /v1/accounts/oauth", s.handleOAuthAccount)
-	mux.HandleFunc("POST /v1/accounts/recover", s.handleRecoverAccount)
+	mux.HandleFunc("POST /v1/accounts", s.deviceGate(s.handleCreateAccount))
+	mux.HandleFunc("POST /v1/accounts/oauth", s.deviceGate(s.handleOAuthAccount))
+	mux.HandleFunc("POST /v1/accounts/recover", s.deviceGate(s.handleRecoverAccount))
 	mux.HandleFunc("POST /v1/accounts/demo-signin", s.handleDemoSignIn) // unauthenticated; review code
 	mux.HandleFunc("GET /v1/accounts/me/demo", s.auth(s.handleDemoStatus))
 	mux.HandleFunc("GET /v1/accounts/me/storage", s.auth(s.handleGetAccountStorage))
@@ -410,10 +417,10 @@ func (s *Server) Handler() http.Handler {
 	// encrypted payload the new device polls for. The path is not under
 	// /v1/devices/ because ServeMux rejects the {id} wildcard there as ambiguous
 	// with GET /v1/devices/{id}/auth-key.
-	mux.HandleFunc("POST /v1/provisioning-sessions", s.handleCreateProvisioningSession)     // unauthenticated (new device)
-	mux.HandleFunc("GET /v1/provisioning-sessions/{id}", s.handleFetchProvisioning)         // unauthenticated (new device polls)
-	mux.HandleFunc("PUT /v1/provisioning-sessions/{id}", s.auth(s.handleStoreProvisioning)) // primary stores ciphertext
-	mux.HandleFunc("POST /v1/devices/link", s.auth(s.stepUp(s.handleLinkDevice)))           // primary creates the device
+	mux.HandleFunc("POST /v1/provisioning-sessions", s.deviceGate(s.handleCreateProvisioningSession)) // unauthenticated (new device)
+	mux.HandleFunc("GET /v1/provisioning-sessions/{id}", s.handleFetchProvisioning)                   // unauthenticated (new device polls)
+	mux.HandleFunc("PUT /v1/provisioning-sessions/{id}", s.auth(s.handleStoreProvisioning))           // primary stores ciphertext
+	mux.HandleFunc("POST /v1/devices/link", s.auth(s.stepUp(s.handleLinkDevice)))                     // primary creates the device
 	mux.HandleFunc("GET /v1/devices", s.auth(s.handleListDevices))
 	mux.HandleFunc("DELETE /v1/devices/{id}", s.auth(s.handleRemoveDevice))               // step-up unless removing itself
 	mux.HandleFunc("PUT /v1/devices/auth-key", s.bootstrapAuth(s.handleSetDeviceAuthKey)) // the only route accepting HTTP Basic
@@ -431,16 +438,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/keys", s.auth(s.handleSetKeys))
 	mux.HandleFunc("GET /v1/keys/count", s.auth(s.handleKeyCount))
 	mux.HandleFunc("GET /v1/keys/{account}", s.auth(s.handleGetKeys))
-	mux.HandleFunc("GET /v1/keys/{account}/sealed", s.handleGetKeysSealed)          // unauthenticated by design (access-key capability)
+	mux.HandleFunc("GET /v1/keys/{account}/sealed", s.handleGetKeysSealed) // unauthenticated by design (access-key capability)
+	mux.HandleFunc("PUT /v1/keys/envelope", s.auth(s.handleSetEnvelopeKey))
+	mux.HandleFunc("GET /v1/keys/{account}/envelope", s.handleGetEnvelopeKeys)      // unauthenticated by design (access-key capability)
 	mux.HandleFunc("GET /v1/usernames/{name}/available", s.handleUsernameAvailable) // unauthenticated, per-IP limited
 	mux.HandleFunc("PUT /v1/accounts/me/username", s.auth(s.handleUpdateUsername))
-	mux.HandleFunc("POST /v1/accounts/password-reset", s.handlePasswordReset) // unauthenticated; proof = fresh Supabase recovery session
+	mux.HandleFunc("POST /v1/accounts/password-reset", s.deviceGate(s.handlePasswordReset)) // unauthenticated; proof = fresh Supabase recovery session
 	mux.HandleFunc("PUT /v1/accounts/me/email", s.auth(s.stepUp(s.handleUpdateEmail)))
 	mux.HandleFunc("POST /v1/accounts/me/email/code", s.auth(s.stepUp(s.handleAccountEmailCode)))
-	mux.HandleFunc("POST /v1/email/code", s.handleEmailCode)           // unauthenticated: signs in or up
-	mux.HandleFunc("POST /v1/email/verify", s.handleEmailVerify)       // unauthenticated: the code is the proof
-	mux.HandleFunc("POST /v1/identity/apple", s.handleAppleIdentity)   // unauthenticated: Apple's signature is the proof
-	mux.HandleFunc("POST /v1/identity/google", s.handleGoogleIdentity) // unauthenticated: Google's signature is the proof
+	mux.HandleFunc("POST /v1/email/code", s.deviceGate(s.handleEmailCode))           // unauthenticated: signs in or up
+	mux.HandleFunc("POST /v1/email/verify", s.deviceGate(s.handleEmailVerify))       // unauthenticated: the code is the proof
+	mux.HandleFunc("POST /v1/identity/apple", s.deviceGate(s.handleAppleIdentity))   // unauthenticated: Apple's signature is the proof
+	mux.HandleFunc("POST /v1/identity/google", s.deviceGate(s.handleGoogleIdentity)) // unauthenticated: Google's signature is the proof
 	mux.HandleFunc("PUT /v1/accounts/me/discoverability", s.auth(s.handleSetDiscoverability))
 	mux.HandleFunc("GET /v1/accounts/me/phone", s.auth(s.handleGetPhone))
 	mux.HandleFunc("POST /v1/accounts/me/phone/start", s.auth(s.stepUp(s.handleStartPhone)))
@@ -455,14 +464,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/accounts/me/two-step/challenge", s.auth(s.handleStepUpChallenge))
 	mux.HandleFunc("POST /v1/accounts/me/two-step/verify", s.auth(s.handleStepUpVerify))
 	mux.HandleFunc("POST /v1/accounts/two-step/passkey-options", s.handleTwoStepPasskeyOptions) // unauthenticated: the ticket is the capability
-	mux.HandleFunc("POST /v1/accounts/two-step", s.handleCompleteTwoStep)                       // unauthenticated: the ticket is the capability
+	mux.HandleFunc("POST /v1/accounts/two-step", s.deviceGate(s.handleCompleteTwoStep))         // unauthenticated: the ticket is the capability
 	mux.HandleFunc("POST /v1/accounts/two-step/pin-evaluate", s.handleTwoStepPinEvaluate)       // unauthenticated: the ticket is the capability
 	mux.HandleFunc("POST /v1/accounts/me/account-password/evaluate", s.auth(s.handleAccountPasswordEvaluate))
-	mux.HandleFunc("POST /v1/app-attest/challenge", s.handleAppAttestChallenge) // unauthenticated, per-IP limited
-	mux.HandleFunc("POST /v1/app-attest/keys", s.handleAppAttestKey)            // unauthenticated, per-IP limited
-	mux.HandleFunc("POST /v1/phone/start", s.handlePhoneSignInStart)            // unauthenticated, App Attest + limits
-	mux.HandleFunc("POST /v1/phone/signin", s.handlePhoneSignIn)                // unauthenticated, per-number/IP limited
-	mux.HandleFunc("POST /v1/phone/signup", s.handlePhoneSignup)                // unauthenticated: the signup ticket is the capability
+	mux.HandleFunc("POST /v1/app-attest/challenge", s.handleAppAttestChallenge)    // unauthenticated, per-IP limited
+	mux.HandleFunc("POST /v1/app-attest/keys", s.handleAppAttestKey)               // unauthenticated, per-IP limited
+	mux.HandleFunc("POST /v1/phone/start", s.deviceGate(s.handlePhoneSignInStart)) // unauthenticated, App Attest + limits
+	mux.HandleFunc("POST /v1/phone/signin", s.deviceGate(s.handlePhoneSignIn))     // unauthenticated, per-number/IP limited
+	mux.HandleFunc("POST /v1/phone/signup", s.deviceGate(s.handlePhoneSignup))     // unauthenticated: the signup ticket is the capability
 	mux.HandleFunc("POST /v1/accounts/me/nuke", s.auth(s.handleNuke))
 	mux.HandleFunc("DELETE /v1/accounts/me", s.auth(s.stepUp(s.handleDeleteAccount)))
 	mux.HandleFunc("POST /v1/reports", s.auth(s.handleCreateReport))
@@ -471,16 +480,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/passkeys/register", s.auth(s.stepUp(s.handlePasskeyRegister)))
 	mux.HandleFunc("GET /v1/passkeys", s.auth(s.handleListPasskeys))
 	mux.HandleFunc("DELETE /v1/passkeys/{id}", s.auth(s.stepUp(s.handleDeletePasskey)))
-	mux.HandleFunc("POST /v1/passkeys/login/options", s.handlePasskeyLoginOptions)   // unauthenticated, per-IP limited
-	mux.HandleFunc("POST /v1/passkeys/login", s.handlePasskeyLogin)                  // unauthenticated, per-IP limited
-	mux.HandleFunc("POST /v1/passkeys/signup/options", s.handlePasskeySignupOptions) // unauthenticated, per-IP limited
-	mux.HandleFunc("POST /v1/passkeys/signup", s.handlePasskeySignup)                // unauthenticated, per-IP limited
+	mux.HandleFunc("POST /v1/device-check/appeals", s.handleCreateAppeal)                          // unauthenticated: a banned device's own token
+	mux.HandleFunc("POST /v1/device-check/appeals/{id}/status", s.handleAppealStatus)              // unauthenticated: the secret is the capability
+	mux.HandleFunc("POST /v1/device-check/appeals/{id}/redeem", s.handleRedeemAppeal)              // unauthenticated: the secret is the capability
+	mux.HandleFunc("POST /v1/passkeys/login/options", s.handlePasskeyLoginOptions)                 // unauthenticated, per-IP limited
+	mux.HandleFunc("POST /v1/passkeys/login", s.deviceGate(s.handlePasskeyLogin))                  // unauthenticated, per-IP limited
+	mux.HandleFunc("POST /v1/passkeys/signup/options", s.deviceGate(s.handlePasskeySignupOptions)) // unauthenticated, per-IP limited
+	mux.HandleFunc("POST /v1/passkeys/signup", s.deviceGate(s.handlePasskeySignup))                // unauthenticated, per-IP limited
 	mux.HandleFunc("GET /v1/accounts/me/sign-in-methods", s.auth(s.handleSignInMethods))
 	mux.HandleFunc("POST /v1/accounts/me/email/remove/options", s.auth(s.stepUp(s.handleRemoveEmailOptions)))
 	mux.HandleFunc("POST /v1/accounts/me/email/remove", s.auth(s.stepUp(s.handleRemoveEmail)))
 	mux.HandleFunc("PUT /v1/accounts/me/recovery-key", s.auth(s.stepUp(s.handleSetRecoveryKey)))
 	mux.HandleFunc("DELETE /v1/accounts/me/recovery-key", s.auth(s.stepUp(s.handleDeleteRecoveryKey)))
-	mux.HandleFunc("POST /v1/accounts/recovery-key/signin", s.handleRecoveryKeySignIn) // unauthenticated, per-IP limited
+	mux.HandleFunc("POST /v1/accounts/recovery-key/signin", s.deviceGate(s.handleRecoveryKeySignIn)) // unauthenticated, per-IP limited
 	mux.HandleFunc("GET /v1/turn-credentials", s.auth(s.handleTurnCredentials))
 	mux.HandleFunc("GET /v1/fallbacks", s.auth(s.handleFallbacks))
 	mux.HandleFunc("GET /v1/ping", s.handlePing)
@@ -566,6 +578,9 @@ func (s *Server) authenticate(allowBasic bool, next authedHandler) http.HandlerF
 				httpError(w, http.StatusUnauthorized, "signature authentication failed")
 				return
 			}
+			if s.checkDeviceToken(w, r, dev) || s.refuseSuspended(w, r, dev) {
+				return
+			}
 			s.noteAccountActive(dev)
 			next(w, r, dev)
 			return
@@ -610,6 +625,9 @@ func (s *Server) authenticate(allowBasic bool, next authedHandler) http.HandlerF
 			return
 		}
 		basicAuthSuccessLimiter.allow(deviceKey)
+		if s.checkDeviceToken(w, r, dev) || s.refuseSuspended(w, r, dev) {
+			return
+		}
 		// Basic is a bootstrap credential only. Once a device has an auth key it
 		// must sign every request, so a leaked device password can neither act
 		// as the device nor swap its key; rotation needs a request signed by the
@@ -2526,6 +2544,12 @@ func (s *Server) handleGetKeys(w http.ResponseWriter, r *http.Request, dev *stor
 	}
 	bundles, err := s.store.TakePreKeyBundles(account, deviceIDs, allowOneTime)
 	if errors.Is(err, store.ErrNotFound) {
+		// An account signed out everywhere: the sender's app holds the
+		// message until a device signs in (it knows the account id already).
+		if exists, _ := s.store.AccountExists(account); exists && len(deviceIDs) == 0 {
+			httpError(w, http.StatusNotFound, errNoDevices)
+			return
+		}
 		httpError(w, http.StatusNotFound, "unknown account/device or keys not yet uploaded")
 		return
 	}
@@ -2538,6 +2562,10 @@ func (s *Server) handleGetKeys(w http.ResponseWriter, r *http.Request, dev *stor
 	accessKey, _ := s.store.AccessKey(account)
 	writeKeyBundles(w, bundles, accessKey)
 }
+
+// errNoDevices answers a bundle fetch for an account that exists but has no
+// device signed in. Apps match on "no devices".
+const errNoDevices = "account has no devices signed in"
 
 // handleGetKeysSealed serves prekey bundles to an anonymous caller holding the
 // account's sealed-sender access key, so the relay can't record who fetches
@@ -2591,6 +2619,11 @@ func (s *Server) handleGetKeysSealed(w http.ResponseWriter, r *http.Request) {
 	}
 	bundles, err := s.store.TakePreKeyBundles(account, deviceIDs, allowOneTime)
 	if errors.Is(err, store.ErrNotFound) {
+		// The access key already proved the account exists.
+		if len(deviceIDs) == 0 {
+			httpError(w, http.StatusNotFound, errNoDevices)
+			return
+		}
 		httpError(w, http.StatusNotFound, "unknown device or keys not yet uploaded")
 		return
 	}
@@ -2711,6 +2744,12 @@ func httpError(w http.ResponseWriter, status int, msg string) {
 }
 
 func internalError(w http.ResponseWriter, err error) {
+	// A banned email, phone number or sign-in identity can surface from any
+	// write that sets one on an account (a database trigger refuses it).
+	if store.IsIdentityBanned(err) {
+		httpError(w, http.StatusForbidden, errNotAllowed)
+		return
+	}
 	slog.Error("internal error", "err", privlog.Error(err))
 	httpError(w, http.StatusInternalServerError, "internal error")
 }
@@ -2738,39 +2777,13 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request, dev
 		httpError(w, http.StatusBadRequest, "appleAuthorizationCode too long")
 		return
 	}
-	// A demo account is reset instead: devices, keys and queues go but the
-	// login stays, so the credentials keep working for the next reviewer.
-	if s.isDemo(dev.AccountID) {
-		_, segs, err := s.store.ResetDemoAccount(dev.AccountID)
-		if err != nil {
-			internalError(w, err)
-			return
-		}
-		s.dropHistoryBlobs(dev.AccountID, segs)
-		s.hub.DisconnectAccount(dev.AccountID, "account deleted")
-		s.reindexAccount(dev.AccountID)
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	// Read the linked Supabase user before the row is gone.
-	supabaseUserID, err := s.store.SupabaseUserID(dev.AccountID)
-	if err != nil {
-		internalError(w, err)
-		return
-	}
-	segs, err := s.store.DeleteAccount(dev.AccountID)
+	err := s.deleteAccountData(r.Context(), dev.AccountID)
 	if errors.Is(err, store.ErrNotFound) {
 		httpError(w, http.StatusNotFound, "no such account")
 		return
 	} else if err != nil {
 		internalError(w, err)
 		return
-	}
-	s.dropHistoryBlobs(dev.AccountID, segs)
-	s.hub.DisconnectAccount(dev.AccountID, "account deleted")
-	// DeleteAccount queued the Supabase user; a failure here is retried later.
-	if supabaseUserID != "" && s.supabaseDeletionEnabled() {
-		_ = s.finishSupabaseDeletion(context.WithoutCancel(r.Context()), supabaseUserID)
 	}
 	if req.AppleAuthorizationCode != "" && s.appleRevoker != nil {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), appleRevokeTimeout)
@@ -2782,11 +2795,78 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request, dev
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// deleteAccountData deletes the account the way DELETE /v1/accounts/me does
+// (the admin panel's delete uses it too): server data, history blobs, open
+// sockets and the linked Supabase user. A demo account is reset instead:
+// devices, keys and queues go but the login stays, so the credentials keep
+// working for the next reviewer.
+func (s *Server) deleteAccountData(ctx context.Context, accountID string) error {
+	if s.isDemo(accountID) {
+		_, segs, err := s.store.ResetDemoAccount(accountID)
+		if err != nil {
+			return err
+		}
+		s.dropHistoryBlobs(accountID, segs)
+		s.hub.DisconnectAccount(accountID, "account deleted")
+		s.reindexAccount(accountID)
+		return nil
+	}
+	// Read the linked Supabase user before the row is gone.
+	supabaseUserID, err := s.store.SupabaseUserID(accountID)
+	if err != nil {
+		return err
+	}
+	segs, err := s.store.DeleteAccount(accountID)
+	if err != nil {
+		return err
+	}
+	s.dropHistoryBlobs(accountID, segs)
+	s.hub.DisconnectAccount(accountID, "account deleted")
+	// DeleteAccount queued the Supabase user; a failure here is retried later.
+	if supabaseUserID != "" && s.supabaseDeletionEnabled() {
+		_ = s.finishSupabaseDeletion(context.WithoutCancel(ctx), supabaseUserID)
+	}
+	return nil
+}
+
 const (
 	maxReportDetailsChars = 2000
 	maxReportMessages     = 10
 	maxReportMessageChars = 4000
+	maxReportAttachments  = 10
+	// Copies of forwarded attachments: the app shrinks photos and sends a
+	// video's first frame, so these hold with room to spare.
+	maxReportFileBytes  = 2 << 20
+	maxReportFilesBytes = 4 << 20
+	// The files in base64, plus the text.
+	maxReportBodySize = 6 << 20
 )
+
+var (
+	reportContentType = regexp.MustCompile(`^[a-z0-9][a-z0-9.+-]{0,40}/[a-z0-9][a-z0-9.+-]{0,60}$`)
+	reportSHA256      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	reportMD5         = regexp.MustCompile(`^[0-9a-f]{32}$`)
+)
+
+// maxReportPDQCrops is how many centre-crop hashes a photo may carry.
+const maxReportPDQCrops = 8
+
+// validPDQCrops: crop hashes only alongside the photo's own PDQ hash, at most
+// maxReportPDQCrops, each 64 lowercase hex digits.
+func validPDQCrops(pdq string, crops []string) bool {
+	if len(crops) == 0 {
+		return true
+	}
+	if pdq == "" || len(crops) > maxReportPDQCrops {
+		return false
+	}
+	for _, c := range crops {
+		if !reportSHA256.MatchString(c) {
+			return false
+		}
+	}
+	return true
+}
 
 var validReportReasons = map[string]bool{
 	"spam":          true,
@@ -2794,6 +2874,18 @@ var validReportReasons = map[string]bool{
 	"inappropriate": true,
 	"impersonation": true,
 	"other":         true,
+	// Offered by the app's on-device safety cards.
+	"child_safety": true,
+	"violence":     true,
+	"terrorism":    true,
+}
+
+// describedOnlyReasons are the reports whose attachments are described and
+// fingerprinted but never copied, so the relay never holds suspected abuse
+// or terrorist material.
+var describedOnlyReasons = map[string]bool{
+	"child_safety": true,
+	"terrorism":    true,
 }
 
 // handleCreateReport stores an abuse report filed by the authenticated account
@@ -2805,13 +2897,33 @@ func (s *Server) handleCreateReport(w http.ResponseWriter, r *http.Request, dev 
 		Reason          string   `json:"reason"`
 		Details         string   `json:"details"`
 		Messages        []string `json:"messages"`
+		// Anonymous: stored without the reporter, so the Relay team can't
+		// see who sent it. The daily cap still counts it, in memory only.
+		Anonymous bool `json:"anonymous"`
+		// Attachments from those messages: a description and SHA-256 of
+		// each, and a copy (base64 data) except in child-safety reports.
+		Attachments []struct {
+			Message     *int   `json:"message"`
+			ContentType string `json:"contentType"`
+			Size        int64  `json:"size"`
+			SHA256      string `json:"sha256"`
+			// MD5 of the same bytes, and a photo's PDQ perceptual hash (64
+			// hex), checked against the known-material list in the panel.
+			MD5 string `json:"md5"`
+			PDQ string `json:"pdq"`
+			// PDQ hashes of the photo's centre crops (at most 8), so a
+			// cropped copy still matches.
+			PDQCrops []string `json:"pdqCrops"`
+			Filename string   `json:"filename"`
+			Data     []byte   `json:"data"`
+		} `json:"attachments"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.ReportedAccount == "" {
 		httpError(w, http.StatusBadRequest, "reportedAccount and reason required")
 		return
 	}
 	if !validReportReasons[req.Reason] {
-		httpError(w, http.StatusBadRequest, "reason must be one of spam, harassment, inappropriate, impersonation, other")
+		httpError(w, http.StatusBadRequest, "reason must be one of spam, harassment, inappropriate, impersonation, other, child_safety, violence, terrorism")
 		return
 	}
 	if utf8.RuneCountInString(req.Details) > maxReportDetailsChars {
@@ -2827,6 +2939,51 @@ func (s *Server) handleCreateReport(w http.ResponseWriter, r *http.Request, dev 
 			httpError(w, http.StatusBadRequest, "message too long (max 4000 characters)")
 			return
 		}
+	}
+	if len(req.Attachments) > maxReportAttachments {
+		httpError(w, http.StatusBadRequest, "too many attachments (max 10)")
+		return
+	}
+	var attachments []store.ReportAttachment
+	filesBytes := 0
+	for _, a := range req.Attachments {
+		index := -1
+		if a.Message != nil {
+			index = *a.Message
+		}
+		switch {
+		case index < -1 || index >= len(req.Messages):
+			httpError(w, http.StatusBadRequest, "attachment message out of range")
+			return
+		case !reportContentType.MatchString(a.ContentType), a.Size < 0,
+			a.SHA256 != "" && !reportSHA256.MatchString(a.SHA256),
+			a.MD5 != "" && !reportMD5.MatchString(a.MD5),
+			a.PDQ != "" && !reportSHA256.MatchString(a.PDQ),
+			!validPDQCrops(a.PDQ, a.PDQCrops),
+			utf8.RuneCountInString(a.Filename) > 255 || !utf8.ValidString(a.Filename):
+			httpError(w, http.StatusBadRequest, "malformed attachment")
+			return
+		case len(a.Data) > 0 && describedOnlyReasons[req.Reason]:
+			// Relay never holds a copy of suspected abuse or terrorist material.
+			httpError(w, http.StatusBadRequest, "child safety and terrorism reports can't carry files")
+			return
+		case len(a.Data) > maxReportFileBytes:
+			httpError(w, http.StatusBadRequest, "attachment too large (max 2 MiB)")
+			return
+		}
+		filesBytes += len(a.Data)
+		var data []byte
+		if len(a.Data) > 0 {
+			data = a.Data
+		}
+		attachments = append(attachments, store.ReportAttachment{
+			MessageIndex: index, ContentType: a.ContentType, Size: a.Size,
+			SHA256: a.SHA256, MD5: a.MD5, PDQ: a.PDQ, PDQCrops: strings.Join(a.PDQCrops, " "), Filename: a.Filename, Data: data,
+		})
+	}
+	if filesBytes > maxReportFilesBytes {
+		httpError(w, http.StatusBadRequest, "attachments too large (max 4 MiB in all)")
+		return
 	}
 	if req.ReportedAccount == dev.AccountID {
 		httpError(w, http.StatusBadRequest, "cannot report your own account")
@@ -2854,7 +3011,11 @@ func (s *Server) handleCreateReport(w http.ResponseWriter, r *http.Request, dev 
 		internalError(w, err)
 		return
 	}
-	if _, err := s.store.CreateReport(dev.AccountID, req.ReportedAccount, req.Reason, req.Details, string(msgs)); err != nil {
+	reporter := dev.AccountID
+	if req.Anonymous {
+		reporter = ""
+	}
+	if _, err := s.store.CreateReport(reporter, req.ReportedAccount, req.Reason, req.Details, string(msgs), attachments...); err != nil {
 		internalError(w, err)
 		return
 	}
@@ -3154,6 +3315,7 @@ var accountStorageLimiter = newSlidingWindowLimiter(120, time.Hour)
 
 // sealedKeyFetchIPLimiter bounds anonymous key fetches per source IP.
 var sealedKeyFetchIPLimiter = newSlidingWindowLimiter(300, time.Hour)
+var envelopeKeyFetchIPLimiter = newSlidingWindowLimiter(300, time.Hour)
 var sealedSendMailboxLimiter = newSlidingWindowLimiter(120, time.Minute)
 
 // directoryLimiter bounds discovery requests (OPRF and bucket fetch) per

@@ -169,6 +169,10 @@ message ProfileUpdate {
   // Set when the sender has no profile key for the recipient (after a restore
   // from a backup without it, say): the recipient sends its profile back.
   bool wants_profile = 9;
+  // The sender's phone number (E.164) and email address, only when they've
+  // chosen to show each on their profile. Empty otherwise.
+  string phone = 10;
+  string email = 11;
 }
 
 // The plaintext of a profile stored on the relay (PUT /v1/profiles/{id}).
@@ -189,6 +193,8 @@ message EncryptedProfile {
   string bio = 4;
   repeated ProfileLink links = 5;
   string status = 6;
+  string phone = 7;               // only when shown on the profile
+  string email = 8;               // only when shown on the profile
 }
 
 // A single labelled link on a profile (e.g. label "Website", url

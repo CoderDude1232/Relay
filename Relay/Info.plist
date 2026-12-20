@@ -25,13 +25,15 @@
 	<key>INIntentsSupported</key>
 	<array>
 		<string>INSendMessageIntent</string>
-	</array>
-	<key>NSUserActivityTypes</key>
-	<array>
-		<string>INSendMessageIntent</string>
+		<string>INStartCallIntent</string>
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>INSendMessageIntent</string>
+		<string>INStartCallIntent</string>
+	</array>
 	<key>RelayICEServerURLs</key>
 	<array>
 		<string>turn:turn.relaymsg.app:3478?transport=udp</string>

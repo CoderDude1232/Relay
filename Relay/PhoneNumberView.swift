@@ -44,6 +44,12 @@ struct PhoneNumberView: View {
     private var typedNumber: String? { PhoneNumbers.e164(number, country: country) }
     private var codeDigits: String { String(code.filter(\.isNumber).prefix(Self.codeLength)) }
 
+    /// A number picked from Contacts; its country only when this relay allows it.
+    private func fillNumber(_ picked: PhoneNumbers.Country?, _ national: String) {
+        if let picked, countries.contains(picked) { country = picked }
+        number = national
+    }
+
     var body: some View {
         Group {
             if context == .settings { settingsForm } else { onboardingLayout }
@@ -99,6 +105,7 @@ struct PhoneNumberView: View {
                             .keyboardType(.phonePad)
                             .textContentType(.telephoneNumber)
                             .monospacedDigit()
+                        PhoneFromContactsButton { picked, national in fillNumber(picked, national) }
                     }
                 } footer: {
                     formError
@@ -413,6 +420,7 @@ struct PhoneNumberView: View {
                         .monospacedDigit()
                         .foregroundStyle(.white)
                         .tint(.white)
+                    PhoneFromContactsButton(tint: .white.opacity(0.7)) { picked, national in fillNumber(picked, national) }
                 }
                 .contentShape(.rect)
                 .onTapGesture { focused = .number }

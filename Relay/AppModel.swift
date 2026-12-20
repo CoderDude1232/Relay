@@ -61,6 +61,16 @@ final class AppModel {
     /// the user chooses to delete it, because that frame isn't signed by the
     /// account and only an identity-signed remote wipe may erase data.
     var removedFromAccount = false
+    /// Set when the relay says the account is suspended or this iPhone is
+    /// banned; ContentView covers the app with AccountRestrictedView.
+    var accountRestriction: AccountRestriction? {
+        didSet { if accountRestriction == nil { restrictionRule = nil } }
+    }
+    /// The rule the relay says was broken (a report reason), remembered on
+    /// this device so a banned iPhone still shows it after its account is gone.
+    var restrictionRule: String? = RestrictionRule.load() {
+        didSet { RestrictionRule.save(restrictionRule) }
+    }
 
     /// A new device about to join an account asks the user to confirm it.
     struct LinkConfirmation: Identifiable {
@@ -366,6 +376,7 @@ final class AppModel {
         if service.connectionState == .connected {
             _ = await service.processPendingShare()
             await service.flushDueScheduledMessages()
+            await service.resendWaitingSends()
         }
 
         if wasDisconnected { service.stop() }
@@ -977,6 +988,7 @@ final class AppModel {
             )
             try? keychain.storeSecret(JSONEncoder().encode(updated), for: Self.accountSecretName)
         }
+        service.accountContactChanged(email: .some(nil))
     }
 
     /// Creates a passkey for this account and lets it unlock the chat list.
@@ -1208,6 +1220,8 @@ final class AppModel {
             )
             try? keychain.storeSecret(JSONEncoder().encode(updated), for: Self.accountSecretName)
         }
+        // Contacts shown the old address get the new one.
+        service.accountContactChanged(email: .some(ticket.email.isEmpty ? newEmail : ticket.email))
     }
 
     enum LinkingError: LocalizedError {

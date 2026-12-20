@@ -1,0 +1,65 @@
+{{template "head" "Mail"}}
+</head>
+<body>
+{{template "topbar" .PageHeader}}
+<main>
+  <div class="page-head">
+    <div>
+      <h1>{{if .BoxLabel}}{{.BoxLabel}} mail{{else}}Mail{{end}}</h1>
+      <p class="muted small">{{if .BoxAbout}}{{.BoxAbout}} {{end}}Email to the relaymsg.app addresses, sorted by the address it was sent to. relayd checks for new mail every minute. Mail is shown as plain text, links aren't clickable, and attachments stay with Resend until you open one. Kept for two years.</p>
+    </div>
+    {{if .CanSync}}<form method="post" action="/mail/sync">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button type="submit" class="ghost small">Check now</button>
+    </form>{{end}}
+  </div>
+
+  {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+  {{if .Notice}}<div class="notice good">{{.Notice}}</div>{{end}}
+
+  <div class="split mail-split">
+    <section>
+      <nav class="tabs">
+        <a href="/mail?box={{.Box}}&amp;status=open"{{if eq .Status "open"}} aria-current="page"{{end}}>Open</a>
+        <a href="/mail?box={{.Box}}&amp;status=done"{{if eq .Status "done"}} aria-current="page"{{end}}>Done</a>
+        <a href="/mail?box={{.Box}}&amp;status=spam"{{if eq .Status "spam"}} aria-current="page"{{end}}>Spam</a>
+      </nav>
+      {{if .DBErr}}<p class="error">The mail couldn't be read from the database.</p>
+      {{else if not .List}}<p class="empty">No {{.Status}} mail{{if .BoxLabel}} to {{.Box}}@{{end}}.</p>
+      {{else}}
+      <ul class="mail-list">
+        {{range .List}}<li>
+          <a href="/mail/{{.ID}}" class="mail-row">
+            <span class="mail-top">
+              <span class="pill{{if .Urgent}} bad{{end}}">{{.MailboxLabel}}</span>
+              <strong class="mail-from">{{.From}}</strong>
+              {{if .Forged}}<span class="pill bad">Failed DMARC</span>{{else if not .Verified}}<span class="pill warn">Unverified sender</span>{{end}}
+              {{if .Files}}<span class="pill">{{len .Files}} file{{if ne (len .Files) 1}}s{{end}}</span>{{end}}
+              {{if .RepliedAt}}<span class="pill good">Replied</span>{{end}}
+              <span class="small muted mail-when">{{time .At}}</span>
+            </span>
+            <span class="mail-subject">{{if .Subject}}{{.Subject}}{{else}}(no subject){{end}}</span>
+            <span class="small muted">{{.Snippet}}</span>
+          </a>
+        </li>{{end}}
+      </ul>
+      {{if eq (len .List) .Limit}}<p class="muted small">Showing the newest {{.Limit}}.</p>{{end}}
+      {{end}}
+    </section>
+
+    <aside>
+      <section>
+        <h2>Mailboxes</h2>
+        <nav class="mailboxes">
+          <a href="/mail?status={{.Status}}"{{if eq .Box ""}} aria-current="page"{{end}}><span>All</span>{{if .OpenTotal}}<span class="badge">{{.OpenTotal}}</span>{{end}}</a>
+          {{range .Tabs}}<a href="/mail?box={{.Name}}&amp;status={{$.Status}}"{{if eq $.Box .Name}} aria-current="page"{{end}} title="{{.About}}">
+            <span>{{.Label}} <span class="muted small">{{if eq .Name "other"}}any other address{{else}}{{.Name}}@{{end}}</span></span>{{if .Count}}<span class="badge{{if not .Urgent}} quiet{{end}}">{{.Count}}</span>{{end}}
+          </a>{{end}}
+        </nav>
+        <p class="muted small">Counts are open mail. Safety, abuse and security are flagged red.</p>
+      </section>
+    </aside>
+  </div>
+</main>
+</body>
+</html>

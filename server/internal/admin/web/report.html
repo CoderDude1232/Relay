@@ -1,0 +1,281 @@
+{{template "head" "Report"}}
+<script src="/static/webauthn.js" defer></script>
+<script src="/static/actions.js" defer></script>
+</head>
+<body>
+{{template "topbar" .PageHeader}}
+<main>
+  {{with .Report}}
+  <div class="page-head">
+    <div>
+      <div class="crumbs"><a href="/reports">Reports</a> / report</div>
+      <h1>{{reason .Reason}} {{template "pill" .Status}}</h1>
+      {{if eq .Reason "child_safety"}}<div class="notice bad">Child safety report. Don't download or keep any material. If it describes a child in danger or abuse material, report it to the police or the national hotline as well as acting on the account here.</div>{{end}}
+      {{if .KnownMatch}}<div class="notice bad"><strong>Known match.</strong> A file in this report matches an entry on the known-fingerprints list (see <a href="#matches">Matches</a>). Check which entry; if it's known material, refer the report below.</div>{{end}}
+      {{if eq .Reason "terrorism"}}<div class="notice bad">Terrorism or violent extremism report. Don't download or share any material. If it shows a threat to someone's life, call the police first (000 in Australia). Pro-terror material should also be referred to Tech Against Terrorism.</div>{{end}}
+      <p class="muted small">Filed {{time .CreatedAt}} by <code>{{account .ReporterUsername .ReporterAccount}}</code></p>
+    </div>
+    <form method="post" action="/reports/{{.ID}}/status" class="row">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      {{if ne .Status "reviewed"}}<button type="submit" name="status" value="reviewed">Mark reviewed</button>{{end}}
+      {{if ne .Status "dismissed"}}<button type="submit" name="status" value="dismissed" class="ghost">Dismiss</button>{{end}}
+      {{if ne .Status "open"}}<button type="submit" name="status" value="open" class="ghost">Reopen</button>{{end}}
+    </form>
+  </div>
+
+  <div class="split">
+    <div class="stack">
+      <section>
+        <h2>What was reported</h2>
+        {{if $.Error}}<p class="error">{{$.Error}}</p>{{end}}
+        {{with $.Content}}
+          {{if .Details}}<h3>Reporter's note</h3><blockquote>{{.Details}}</blockquote>{{end}}
+          {{$c := .}}
+          {{if .Messages}}<h3>Forwarded messages ({{len .Messages}})</h3>
+            {{range $i, $m := .Messages}}<blockquote>{{$m}}{{range $c.ForMessage $i}}{{template "report-attachment" (attachmentRow $ .)}}{{end}}</blockquote>{{end}}
+          {{end}}
+          {{with .Unattached}}<h3>Other attachments</h3>
+            {{range .}}<blockquote>{{template "report-attachment" (attachmentRow $ .)}}</blockquote>{{end}}
+          {{end}}
+          {{if and (not .Details) (not .Messages) (not .Attachments)}}<p class="muted">The reporter gave only a reason.</p>{{end}}
+        {{else}}
+          {{if or .MessageCount .DetailsChars .AttachmentCount}}
+          <div class="notice neutral">
+            {{if .MessageCount}}{{.MessageCount}} forwarded message{{if ne .MessageCount 1}}s{{end}}{{end}}{{if and .MessageCount .DetailsChars}} and {{end}}{{if .DetailsChars}}a note from the reporter{{end}}{{if .AttachmentCount}}{{if or .MessageCount .DetailsChars}}, {{end}}{{.AttachmentCount}} attachment{{if ne .AttachmentCount 1}}s{{end}}{{end}}.
+            This is plaintext the reporter chose to send. Opening it is recorded in the audit log.
+          </div>
+          <form method="post" action="/reports/{{.ID}}/content">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <button type="submit">Show content</button>
+          </form>
+          {{else}}<p class="muted">The reporter gave only a reason.</p>{{end}}
+        {{end}}
+      </section>
+      <section id="matches">
+        <div class="card-head"><h2>Matches</h2>{{if .KnownMatch}}<span class="pill bad">Known match</span>{{end}}</div>
+        {{if $.MatchesErr}}<p class="error">Couldn't check this report's files against the known list.</p>
+        {{else if $.Matches}}
+        <ul class="records">
+          {{range $.Matches}}<li><strong>File {{inc .Index}}</strong> matches entry #{{.KnownID}} · {{.CategoryLabel}} · {{if eq .Kind "pdq"}}PDQ, {{.Distance}} of 256 bits apart{{if .Cropped}}, a cropped copy{{end}}{{else if eq .Kind "md5"}}MD5, identical file{{else}}SHA-256, identical file{{end}}{{if .Source}} · {{.Source}}{{end}}{{if .Note}} · {{.Note}}{{end}}</li>{{end}}
+        </ul>
+        {{else if .AttachmentCount}}<p class="muted small">No file in this report matches the <a href="/fingerprints">known-fingerprints list</a>. New entries are checked against it too.</p>
+        {{else}}<p class="muted small">This report has no files.</p>{{end}}
+      </section>
+      <section id="reporter">
+        <div class="card-head"><h2>Reporter</h2>{{if .ReporterUpdate}}<span class="pill good">Told: {{.ReporterUpdateLabel}}</span>{{end}}</div>
+        {{if not .ReporterAccount}}<p class="muted small">Filed anonymously, so the reporter can't be sent updates or asked anything.</p>
+        {{else}}
+        <p class="muted small">Sends a status line to <code>{{account .ReporterUsername .ReporterAccount}}</code>'s Relay ✓ chat, naming this report as {{.Ref}}. Only the status goes, never what was reported. To ask them something, message them from the Relay Team account.</p>
+        {{if .ReporterUpdate}}<p class="small">Last sent: {{.ReporterUpdateLabel}}, {{time .ReporterUpdateAt}}.</p>{{end}}
+        <form method="post" action="/reports/{{.ID}}/reporter-update" class="row">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit" name="status" value="reviewing" class="small ghost">We're looking into it</button>
+          <button type="submit" name="status" value="actioned" class="small">We've taken action</button>
+          <button type="submit" name="status" value="no_action" class="small ghost">No action taken</button>
+        </form>
+        {{end}}
+      </section>
+      <section id="authorities">
+        <div class="card-head"><h2>Authorities</h2>{{with $.Referrals}}<span class="pill good">{{len .}} recorded</span>{{end}}</div>
+        {{with $.Referrals}}
+        <ul class="records">
+          {{range .}}<li><strong>{{if eq .Action "danger_to_life_reported"}}Danger to life{{else}}Referred{{end}}</strong> · {{.Detail}}<br><span class="muted small">{{time .At}} by {{.Actor}}</span></li>{{end}}
+        </ul>
+        {{end}}
+        {{if $.ReferralsErr}}<p class="error">Couldn't read the referrals recorded for this report.</p>{{end}}
+
+        <details class="authority"{{if $.Urgent}} open{{end}}>
+          <summary class="danger-summary">Danger to life</summary>
+          <p class="small">If anything suggests someone could be hurt soon, call first and act on the account after. The standard asks for this as soon as practicable.</p>
+          <ul class="agencies">
+            {{range $.DangerAgencies}}{{if ne .Key "other"}}<li><strong>{{.Name}}</strong>{{if .Phone}} <span class="mono big">{{.Phone}}</span>{{end}}{{if .URL}} <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.URL}}</a>{{end}}<br><span class="muted small">{{.Note}}</span></li>{{end}}{{end}}
+          </ul>
+          <p class="small">Tell them it's an online threat on Relay, an end-to-end encrypted messenger, give them the details below, and say Relay can't read messages but has what the reporter forwarded.</p>
+          <form method="post" action="/reports/{{.ID}}/referral" class="record-form">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="kind" value="danger">
+            <label>Who you told<select name="agency" required>{{range $.DangerAgencies}}<option value="{{.Key}}">{{.Name}}</option>{{end}}</select></label>
+            <label>Their reference (optional)<input type="text" name="reference" maxlength="100" autocomplete="off"></label>
+            <label>Note (optional)<input type="text" name="note" maxlength="500" autocomplete="off"></label>
+            <button type="submit" class="danger small">Record call</button>
+          </form>
+        </details>
+
+        <details class="authority"{{if $.Urgent}} open{{end}}>
+          <summary>Refer to authorities</summary>
+          {{if eq .Reason "child_safety"}}<p class="small">New child abuse material must be notified as soon as practicable. Never download, copy or forward the material itself: give them the fingerprints.</p>
+          {{else if eq .Reason "terrorism"}}<p class="small">Pro-terror material must be notified to an organisation that verifies it. Never download, copy or forward the material itself.</p>{{end}}
+          <ul class="agencies">
+            {{range $.Agencies}}{{if ne .Key "other"}}<li><strong>{{.Name}}</strong>{{if .Phone}} <span class="mono big">{{.Phone}}</span>{{end}}{{if .URL}} <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.URL}}</a>{{end}}<br><span class="muted small">{{.Note}}</span></li>{{end}}{{end}}
+          </ul>
+          <form method="post" action="/reports/{{.ID}}/referral" class="record-form">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="kind" value="refer">
+            <label>Referred to<select name="agency" required>{{range $.Agencies}}<option value="{{.Key}}">{{.Name}}</option>{{end}}</select></label>
+            <label>Their reference (optional)<input type="text" name="reference" maxlength="100" autocomplete="off"></label>
+            <label>Note (needed for Other)<input type="text" name="note" maxlength="500" autocomplete="off"></label>
+            <button type="submit" class="small">Record referral</button>
+          </form>
+        </details>
+
+        <details class="authority">
+          <summary>What to give them</summary>
+          <p class="muted small">Copy this into their form, or read it out.{{if not $.Content}} Open the report's content first to add the messages and fingerprints (that's logged).{{end}}</p>
+          <textarea readonly rows="10" class="mono">{{$.Summary}}</textarea>
+        </details>
+      </section>
+
+      {{if and (not .ReportedDeleted) $.Devices}}
+      <section>
+        <div class="card-head"><h2>Devices</h2></div>
+        <p class="muted small">Blocking a device marks it with Apple: Relay refuses it for every account, even after reinstalling. The account itself keeps working elsewhere.</p>
+        <table>
+          <thead><tr><th>Device</th><th>Added</th><th>State</th><th></th></tr></thead>
+          <tbody>
+          {{$rep := .}}
+          {{range $.Devices}}
+          <tr>
+            <td>{{.DeviceID}}{{if eq .DeviceID 1}} <span class="muted small">primary</span>{{end}}</td>
+            <td class="small">{{time .AddedAt}}{{if not .TokenAt}}<br><span class="muted">no Apple token yet</span>{{end}}</td>
+            <td>{{if .Marked}}<span class="pill bad">Blocked</span>{{else if .BlockPending}}<span class="pill warn">Blocked, not marked</span>{{else}}<span class="pill good">Active</span>{{end}}</td>
+            <td class="actions">
+              {{if not $rep.ReportedBanPendingAt}}
+              {{if .Blocked}}
+              <button type="button" class="ghost small" data-action="unblock_devices" data-devices="{{.DeviceID}}" data-base="/reports/{{$rep.ID}}/action/"
+                data-title="Unblock device {{.DeviceID}}?"
+                data-text="Apple's mark is cleared and the relay lets this device back in for any account."
+                data-confirm="Unblock with passkey">Unblock…</button>
+              {{else}}
+              <button type="button" class="danger-ghost small" data-action="block_devices" data-devices="{{.DeviceID}}" data-base="/reports/{{$rep.ID}}/action/"
+                data-title="Block device {{.DeviceID}}?"
+                data-text="It's refused at once and marked with Apple{{if not .TokenAt}} the next time it connects (it hasn't sent a token yet){{end}}. Relay then refuses it for every account, even after reinstalling. The account isn't touched."
+                data-confirm="Block with passkey" data-danger>Block…</button>
+              {{end}}
+              {{end}}
+            </td>
+          </tr>
+          {{end}}
+          </tbody>
+        </table>
+      </section>
+      {{end}}
+    </div>
+
+    <aside class="stack">
+      <section>
+        <div class="card-head">
+          <h2>Reported account</h2>
+          {{if .ReportedDeleted}}<span class="pill">Deleted</span>
+          {{else if .ReportedBanPendingAt}}<span class="pill bad">Being banned</span>
+          {{else if .ReportedSuspendedAt}}<span class="pill warn">Suspended</span>
+          {{else}}<span class="pill good">Active</span>{{end}}
+        </div>
+        <p class="account-name"><code>{{account .ReportedUsername .ReportedAccount}}</code></p>
+        <dl>
+          <dt>Reports in 30 days</dt><dd{{if ge .Reported30d 3}} class="warn"{{end}}>{{.Reported30d}}</dd>
+          {{if and .ReportedSuspendedAt (not .ReportedDeleted)}}<dt>Suspended</dt><dd>{{time .ReportedSuspendedAt}}</dd>{{end}}
+          {{if and .ReportedBanPendingAt (not .ReportedDeleted)}}<dt>Ban started</dt><dd>{{time .ReportedBanPendingAt}}</dd>{{end}}
+        </dl>
+
+        {{if .ReportedDeleted}}
+        <p class="muted small">This account no longer exists. Nothing more can be done to it here.</p>
+        {{else if .ReportedBanPendingAt}}
+        <div class="notice bad">Its email, phone number and sign-in are blocked from new accounts. {{.ReportedUnmarkedDevices}} device{{if ne .ReportedUnmarkedDevices 1}}s{{end}} still {{if ne .ReportedUnmarkedDevices 1}}need{{else}}needs{{end}} marking with Apple; each is marked when it next connects, then the account is deleted.</div>
+        <div class="actions-list">
+          <div class="action-row">
+            <div><strong>Delete now</strong><span>Stop waiting. Unmarked devices stay unmarked.</span></div>
+            <button type="button" class="danger-ghost small" data-action="delete" data-base="/reports/{{.ID}}/action/"
+              data-title="Delete {{account .ReportedUsername .ReportedAccount}} now?"
+              data-text="The account is erased without waiting for its remaining devices. Those devices won't be marked with Apple. This can't be undone."
+              data-confirm="Delete with passkey" data-danger>Delete now…</button>
+          </div>
+        </div>
+        {{else}}
+        <div class="actions-list">
+          <div class="action-row">
+            {{if .ReportedSuspendedAt}}
+            <div><strong>Unsuspend</strong><span>Let it sign in, send and receive again.</span></div>
+            <button type="button" class="ghost small" data-action="unsuspend" data-base="/reports/{{.ID}}/action/"
+              data-title="Unsuspend {{account .ReportedUsername .ReportedAccount}}?"
+              data-text="The account works again straight away on every device that isn't blocked."
+              data-confirm="Unsuspend with passkey">Unsuspend…</button>
+            {{else}}
+            {{if .BanOnly}}
+            <div><strong>Suspend</strong><span>Stops it sending, receiving and calling, and blocks its iPhones and iPads.</span></div>
+            <button type="button" class="ghost small" data-action="suspend" data-base="/reports/{{.ID}}/action/"
+              data-title="Suspend {{account .ReportedUsername .ReportedAccount}}?"
+              data-text="Its connections are closed and it can't send, receive or call until you unsuspend it. For this reason its devices are blocked too and marked with Apple, so they can't make a new account while you look into it. Unsuspending doesn't unblock them: use Unblock devices if the report was wrong."
+              data-confirm="Suspend with passkey">Suspend…</button>
+            {{else}}
+            <div><strong>Suspend</strong><span>Stops it sending, receiving and calling. Reversible.</span></div>
+            <button type="button" class="ghost small" data-action="suspend" data-base="/reports/{{.ID}}/action/"
+              data-title="Suspend {{account .ReportedUsername .ReportedAccount}}?"
+              data-text="Its connections are closed and it can't send, receive or call until you unsuspend it. Its owner sees Account Suspended and can still delete the account."
+              data-confirm="Suspend with passkey">Suspend…</button>
+            {{end}}
+            {{end}}
+          </div>
+          {{if .BanOnly}}
+          <p class="muted small">Plain delete isn't offered for this reason: it would let the same phone, email and number sign up again. Ban instead.</p>
+          {{else}}
+          <div class="action-row">
+            <div><strong>Delete account</strong><span>Erases it. They can sign up again.</span></div>
+            <button type="button" class="danger-ghost small" data-action="delete" data-base="/reports/{{.ID}}/action/"
+              data-title="Delete {{account .ReportedUsername .ReportedAccount}}?"
+              data-text="The account, its devices, keys and queued messages are erased. Its owner can make a new account. This can't be undone."
+              data-confirm="Delete with passkey" data-danger>Delete…</button>
+          </div>
+          {{end}}
+          <div class="action-row">
+            <div><strong>Delete and ban</strong><span>Erases it and blocks its email, number, sign-in and iPhones.</span></div>
+            <button type="button" class="danger small" data-action="ban" data-base="/reports/{{.ID}}/action/"
+              data-title="Delete and ban {{account .ReportedUsername .ReportedAccount}}?"
+              data-text="Its iPhones and iPads are marked with Apple so Relay refuses them even after reinstalling, and its email, phone number and Apple/Google sign-in can't make a new account. A blocked phone can ask for a review in Appeals. The account is deleted once every device is marked."
+              data-confirm="Ban with passkey" data-danger>Ban…</button>
+          </div>
+        </div>
+        {{end}}
+      </section>
+
+      <p class="muted small">Every action asks for a reason and your passkey, and is written to the audit log before it runs.</p>
+    </aside>
+  </div>
+  {{end}}
+  {{template "action-dialog" .CSRF}}
+</main>
+</body>
+</html>
+
+{{define "report-attachment"}}
+<div class="attachment">
+  {{if .A.HasFile}}
+    {{if .A.Image}}<img src="/reports/{{.ReportID}}/attachments/{{.A.Index}}" alt="Forwarded image" loading="lazy">
+    {{else if .A.Audio}}<audio controls preload="none" src="/reports/{{.ReportID}}/attachments/{{.A.Index}}"></audio>
+    {{else}}<a href="/reports/{{.ReportID}}/attachments/{{.A.Index}}">Download file</a>{{end}}
+  {{else}}<span class="pill">No copy kept</span>{{end}}
+  <div class="muted small">{{.A.ContentType}}{{if .A.Filename}} · {{.A.Filename}}{{end}} · {{bytes .A.Size}}{{if .A.SHA256}}<br><span class="mono">SHA-256 {{.A.SHA256}}</span>{{end}}{{if .A.MD5}}<br><span class="mono">MD5 {{.A.MD5}}</span>{{end}}{{if .A.PDQ}}<br><span class="mono">PDQ {{.A.PDQ}}</span>{{end}}</div>
+  {{range .Matches}}<span class="pill bad">Known match: #{{.KnownID}}{{if eq .Kind "pdq"}}, {{.Distance}} bits apart{{if .Cropped}}, cropped{{end}}{{end}}</span>{{end}}
+  {{if or .A.SHA256 .A.PDQ}}
+  <details class="add-fingerprint">
+    <summary>Add to known list</summary>
+    <form method="post" action="/fingerprints/add" class="stack small">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="report" value="{{.ReportID}}">
+      {{if .A.PDQ}}<input type="hidden" name="value_pdq" value="{{.A.PDQ}}"><input type="hidden" name="value_pdq_crops" value="{{.A.PDQCrops}}">{{end}}
+      {{if .A.SHA256}}<input type="hidden" name="value_sha256" value="{{.A.SHA256}}">{{end}}
+      {{if .A.MD5}}<input type="hidden" name="value_md5" value="{{.A.MD5}}">{{end}}
+      <label>What it is
+        <select name="category">{{$cat := .Category}}{{range $k, $v := .Categories}}<option value="{{$k}}"{{if eq $k $cat}} selected{{end}}>{{$v}}</option>{{end}}</select>
+      </label>
+      <label>Note <span class="muted">(optional, goes in the audit log)</span><input type="text" name="note" maxlength="500"></label>
+      <div class="row">
+        {{if .A.PDQ}}<button type="submit" name="kind" value="pdq" class="small">Add PDQ</button>{{end}}
+        {{if .A.SHA256}}<button type="submit" name="kind" value="sha256" class="ghost small">Add SHA-256</button>{{end}}
+        {{if .A.MD5}}<button type="submit" name="kind" value="md5" class="ghost small">Add MD5</button>{{end}}
+      </div>
+      <p class="muted small">PDQ also catches resized, recompressed and evenly cropped copies of a photo (it keeps the photo's centre crops too); SHA-256 and MD5 only the identical file.</p>
+    </form>
+  </details>
+  {{end}}
+</div>
+{{end}}

@@ -11,9 +11,12 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"os/user"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -24,10 +27,12 @@ import (
 	"github.com/relayapp/relay-server/internal/apns"
 	"github.com/relayapp/relay-server/internal/appattest"
 	"github.com/relayapp/relay-server/internal/blob"
+	"github.com/relayapp/relay-server/internal/devicecheck"
 	"github.com/relayapp/relay-server/internal/fcm"
 	"github.com/relayapp/relay-server/internal/history"
 	"github.com/relayapp/relay-server/internal/hub"
 	"github.com/relayapp/relay-server/internal/idtoken"
+	"github.com/relayapp/relay-server/internal/inbox"
 	"github.com/relayapp/relay-server/internal/kt"
 	"github.com/relayapp/relay-server/internal/mail"
 	"github.com/relayapp/relay-server/internal/oprf"
@@ -193,11 +198,18 @@ func main() {
 	phoneDailyCap := flag.Int("phone-daily-cap", 30, "most phone-number codes texted per day, across all accounts")
 	appAttestOff := flag.Bool("phone-signin-without-app-attest", false, "DEVELOPMENT ONLY: let new devices request phone sign-in codes without App Attest (the simulator has none)")
 	appAttestDev := flag.Bool("app-attest-allow-development", false, "accept App Attest keys from development (Xcode-installed) builds as well as TestFlight and App Store builds")
+	deviceCheckKey := flag.String("devicecheck-key", "", "path to a .p8 key with DeviceCheck enabled (enables device bans)")
+	deviceCheckKeyID := flag.String("devicecheck-key-id", "", "the DeviceCheck key's id")
+	deviceCheckDev := flag.Bool("devicecheck-allow-development", false, "also read DeviceCheck tokens from development (Xcode-installed) builds")
+	requireDeviceCheck := flag.Bool("require-device-check", false, "refuse sign-up and sign-in without a readable DeviceCheck token; only once every build in use sends one")
 	supabaseServiceKeyFile := flag.String("supabase-service-key-file", "", "path to a file holding the Supabase service-role key (enables deleting the Supabase auth user on account deletion)")
 	sealedKey := flag.String("sealed-sender-trust-key", "", "path to the sealed-sender trust-root private key (hex, 32 bytes); generated if absent, enables GET /v1/certificate/delivery")
 	oprfKey := flag.String("oprf-key", "", "path to the blinded-discovery OPRF secret key (hex ristretto255 scalar); generated if absent, enables /v1/directory/*")
 	passkeyRPID := flag.String("passkey-rp-id", api.DefaultPasskeyRPID, "WebAuthn relying party ID for passkey sign-in")
 	passkeyOrigins := flag.String("passkey-origins", api.DefaultPasskeyOrigin, "comma-separated origins accepted in passkey clientDataJSON")
+	inboxOn := flag.Bool("inbox", true, "with -resend-key-file: pull mail sent to -inbox-domain's addresses from Resend for relayadmin's Mail tab, and send its replies")
+	inboxDomain := flag.String("inbox-domain", "relaymsg.app", "the domain whose received mail -inbox keeps")
+	inboxEvery := flag.Duration("inbox-every", time.Minute, "how often -inbox checks for new mail")
 	resendKeyFile := flag.String("resend-key-file", "", "path to a file holding the Resend API key; enables email codes (POST /v1/email/code)")
 	emailFrom := flag.String("email-from", "Relay <codes@relaymsg.app>", "From address for code emails (its domain must be verified with Resend)")
 	emailDailyCap := flag.Int("email-daily-cap", 90, "code emails sent per day across everyone (Resend's free plan allows 100)")
@@ -217,7 +229,10 @@ func main() {
 	historyMinFree := flag.Int64("history-min-free", 2<<30, "free bytes to keep on the -history-dir filesystem; below it new segments go to -history-remote-url")
 	historyRemoteURL := flag.String("history-remote-url", "", "historyd base URL for segments when local disk is low (e.g. https://turn.example:9479)")
 	historyRemoteSecretFile := flag.String("history-remote-secret-file", "", "path to the secret shared with historyd")
+	adminSocket := flag.String("admin-socket", "", "Unix socket path for relayadmin's read-only GET /status (counts and health only); empty = off")
+	adminSocketGroup := flag.String("admin-socket-group", "", "group given read/write on -admin-socket (relayadmin's group); empty = relayd's own")
 	flag.Parse()
+	startedAt := time.Now()
 	if *sendTokenPublic {
 		is, err := sendtoken.LoadOrCreateIssuer(*sendTokenKey)
 		if err != nil {
@@ -339,6 +354,15 @@ func main() {
 			apiServer.SetPhoneSignInWithoutAppAttest(true)
 			slog.Warn("phone sign-in codes don't require App Attest (development only)")
 		}
+	}
+	if *deviceCheckKey != "" {
+		c, err := devicecheck.New(*deviceCheckKey, *deviceCheckKeyID, *apnsTeamID, *deviceCheckDev)
+		if err != nil {
+			slog.Error("devicecheck", "err", err)
+			os.Exit(1)
+		}
+		apiServer.SetDeviceCheck(c, *requireDeviceCheck)
+		slog.Info("device bans enabled (DeviceCheck)", "development", *deviceCheckDev, "required", *requireDeviceCheck)
 	}
 	if *cfTURNKeyID != "" {
 		token, err := os.ReadFile(*cfTURNTokenFile)
@@ -478,6 +502,12 @@ func main() {
 		}
 		apiServer.SetEmailCodes(mail.NewResend(strings.TrimSpace(string(key)), *emailFrom), *emailDailyCap)
 		slog.Info("email codes enabled")
+		if *inboxOn {
+			ib := inbox.New(inbox.NewResendAPI(strings.TrimSpace(string(key))), st, *inboxDomain)
+			apiServer.SetInbox(ib)
+			go ib.Run(context.Background(), *inboxEvery)
+			slog.Info("inbox enabled", "domain", *inboxDomain)
+		}
 	}
 	if *tunnelKey != "" {
 		key, err := tunnel.LoadOrCreateKey(*tunnelKey)
@@ -530,6 +560,13 @@ func main() {
 	}
 	apiHandler := apiServer.Handler()
 	go runRateLimiterGC(apiServer)
+	if *adminSocket != "" {
+		if err := serveAdminSocket(*adminSocket, *adminSocketGroup, apiServer.AdminHandler(startedAt)); err != nil {
+			slog.Error("admin socket", "err", err)
+			os.Exit(1)
+		}
+		slog.Info("admin status socket enabled", "path", *adminSocket)
+	}
 
 	// With TLS, serve HTTP/3 (QUIC) on UDP alongside HTTP/2 on TCP. Clients
 	// with assumesHTTP3Capable try QUIC first and fall back to TCP.
@@ -607,6 +644,57 @@ func main() {
 	}
 	srv.Shutdown(ctx)
 	slog.Info("relayd stopped")
+}
+
+// serveAdminSocket serves h on a Unix socket at path, readable and writable
+// only by relayd and group. A leftover socket from an earlier run is replaced;
+// any other file at path is an error.
+func serveAdminSocket(path, group string, h http.Handler) error {
+	if fi, err := os.Lstat(path); err == nil {
+		if fi.Mode()&os.ModeSocket == 0 {
+			return fmt.Errorf("%s exists and isn't a socket", path)
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(path, 0o660); err != nil {
+		ln.Close()
+		return err
+	}
+	if group != "" {
+		g, err := user.LookupGroup(group)
+		if err != nil {
+			ln.Close()
+			return err
+		}
+		gid, err := strconv.Atoi(g.Gid)
+		if err != nil {
+			ln.Close()
+			return err
+		}
+		if err := os.Chown(path, -1, gid); err != nil {
+			ln.Close()
+			return err
+		}
+	}
+	srv := &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		ErrorLog:          log.New(io.Discard, "", 0),
+	}
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Warn("admin socket stopped", "err", privlog.Error(err))
+		}
+	}()
+	return nil
 }
 
 // turnProbeAddr returns host:port of the first plain turn: URL (UDP), for the

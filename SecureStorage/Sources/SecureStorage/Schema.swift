@@ -433,6 +433,22 @@ enum Schema {
             try db.run("PRAGMA user_version = 27;")
         }
         try step(db, to: 28) {
+            // Phone number and email a contact chose to show on their profile.
+            try db.run("ALTER TABLE profiles ADD COLUMN phone TEXT;")
+            try db.run("ALTER TABLE profiles ADD COLUMN email TEXT;")
+            try db.run("PRAGMA user_version = 28;")
+        }
+        try step(db, to: 29) {
+            // Earlier debug-log test builds used version 28 for the log, so
+            // their databases may have skipped the profile columns above.
+            let profileColumns = try db.query("SELECT name FROM pragma_table_info('profiles');")
+                .compactMap { $0.first?.string }
+            if !profileColumns.contains("phone") {
+                try db.run("ALTER TABLE profiles ADD COLUMN phone TEXT;")
+            }
+            if !profileColumns.contains("email") {
+                try db.run("ALTER TABLE profiles ADD COLUMN email TEXT;")
+            }
             // The shareable debug log (DebugLog.swift): redacted lines only.
             try db.run("""
                 CREATE TABLE IF NOT EXISTS debug_log (
@@ -443,7 +459,7 @@ enum Schema {
                     message  TEXT NOT NULL
                 );
                 """)
-            try db.run("PRAGMA user_version = 28;")
+            try db.run("PRAGMA user_version = 29;")
         }
     }
 }

@@ -89,6 +89,9 @@ func limitRequestBody(next http.Handler) http.Handler {
 			if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/attachments/") {
 				limit = attachmentMaxRequestBodySize
 			}
+			if r.Method == http.MethodPost && r.URL.Path == "/v1/reports" {
+				limit = maxReportBodySize
+			}
 			if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, historySegmentPrefix) {
 				limit = history.MaxSegmentBytes
 				// Refused before authentication buffers it.

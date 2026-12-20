@@ -485,7 +485,7 @@ extension MessagingService {
         else { return nil }
         let conversation = conversations.first { $0.id == conversationId }
         // The official Relay chat and Note to Self are local.
-        if let peer = conversation?.peerAccount, peer == Self.relayOfficialAccount || peer == noteToSelfAccount {
+        if let peer = conversation?.peerAccount, isRelayOfficial(peer) || peer == noteToSelfAccount {
             return nil
         }
         let fromStranger = conversation?.isRequest ?? true

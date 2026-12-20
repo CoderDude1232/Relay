@@ -25,6 +25,7 @@ struct ContactCardView: View {
     @State private var confirmBlock = false
     @State private var showingReport = false
     @State private var photoExpanded = false
+    @State private var showingProfile = false
     @Namespace private var photoNamespace
 
     private var conversation: Conversation? {
@@ -34,7 +35,7 @@ struct ContactCardView: View {
     private var isNoteToSelf: Bool { account == service.noteToSelfAccount }
     /// Block/Report don't apply to Note to Self or the local Relay notices account.
     private var canBlockOrReport: Bool {
-        !account.isEmpty && !isNoteToSelf && account != service.relayOfficialAccount
+        !account.isEmpty && !isNoteToSelf && !service.isRelayOfficial(account)
     }
     private var displayName: String { service.displayName(forAccount: account) }
     private var username: String? { service.username(forAccount: account) }
@@ -75,7 +76,10 @@ struct ContactCardView: View {
                     VStack(spacing: 10) {
                         InfoHeader(name: displayName, subtitle: username.map { "@\($0)" }) {
                             Button {
-                                withAnimation(.spring(duration: 0.4, bounce: 0.2)) { photoExpanded = true }
+                                // A person's photo opens their profile; Note to
+                                // Self and Relay's notices just show it bigger.
+                                if canBlockOrReport { showingProfile = true }
+                                else { withAnimation(.spring(duration: 0.4, bounce: 0.2)) { photoExpanded = true } }
                             } label: {
                                 AvatarView(
                                     name: displayName, size: 104,
@@ -85,8 +89,8 @@ struct ContactCardView: View {
                                 .opacity(photoExpanded ? 0 : 1)
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("\(displayName)'s photo")
-                            .accessibilityHint("Shows it larger")
+                            .accessibilityLabel(canBlockOrReport ? "\(displayName)'s profile" : "\(displayName)'s photo")
+                            .accessibilityHint(canBlockOrReport ? "Opens their profile" : "Shows it larger")
                         }
                         if !peerBio.isEmpty {
                             Text(peerBio)
@@ -275,6 +279,9 @@ struct ContactCardView: View {
             } message: {
                 Text("Blocked contacts can't message or call you. You can unblock them later in Profile → Chats → Blocked Contacts.")
             }
+            .navigationDestination(isPresented: $showingProfile) {
+                ProfileView(service: service, account: account, inChat: true)
+            }
             .navigationDestination(isPresented: $showingReport) {
                 ReportContactSheet(service: service, account: account, displayName: displayName, embedded: true)
             }
@@ -370,7 +377,7 @@ struct ContactCardView: View {
 }
 
 /// A contact's photo blown up to fill the width; tap or swipe down to close.
-private struct ExpandedPhoto: View {
+struct ExpandedPhoto: View {
     let name: String
     let imageData: Data?
     let namespace: Namespace.ID
@@ -425,9 +432,13 @@ struct ReportContactSheet: View {
     let displayName: String
     /// Pushed onto an existing stack rather than shown as a sheet.
     var embedded = false
+    /// Preselected by a safety card under a message.
+    var initialReason: ReportReason = .spam
 
     @Environment(\.dismiss) private var dismiss
     @State private var reason: ReportReason = .spam
+    @State private var anonymous = false
+    @State private var reasonSet = false
     @State private var details = ""
     @State private var includeMessages = false
     @State private var alsoBlock = true
@@ -464,9 +475,23 @@ struct ReportContactSheet: View {
                 }
 
                 Section {
-                    Toggle("Include last \(MessagingService.reportMessageLimit) messages", isOn: $includeMessages)
+                    Toggle("Report Anonymously", isOn: $anonymous)
                 } footer: {
-                    Text("Relay is end-to-end encrypted, so we can't see your chats. If you turn this on, the text of the last \(MessagingService.reportMessageLimit) messages \(displayName) sent you is shared with the Relay team for review. Nothing else is shared.")
+                    Text("Relay stores the report without your name, so the Relay team can't see who sent it. That also means they can't send you updates on it or ask you anything about it.")
+                }
+
+                Section {
+                    Toggle("Include last \(MessagingService.reportMessageLimit) messages",
+                           isOn: reason.describesFilesOnly ? .constant(true) : $includeMessages)
+                        .disabled(reason.describesFilesOnly)
+                } footer: {
+                    if reason == .terrorism {
+                        Text("Terrorism reports always include the last \(MessagingService.reportMessageLimit) messages \(displayName) sent you, so the Relay team can act on them. Photos and files are described and fingerprinted so they can be matched, but never copied to Relay. Call records aren't included. If someone is in immediate danger, call your local emergency number.")
+                    } else if reason == .childSafety {
+                        Text("Child safety reports always include the last \(MessagingService.reportMessageLimit) messages \(displayName) sent you, so the Relay team can act on them. Photos and files are described and fingerprinted so they can be matched, but never copied to Relay. Call records aren't included.")
+                    } else {
+                        Text("Relay is end-to-end encrypted, so we can't see your chats. If you turn this on, the last \(MessagingService.reportMessageLimit) messages \(displayName) sent you, with their photos and files, are shared with the Relay team for review. Call records aren't included, and nothing else is shared.")
+                    }
                 }
 
                 if !service.isBlocked(account) {
@@ -496,6 +521,12 @@ struct ReportContactSheet: View {
                     }
                 }
             }
+            .onAppear {
+                guard !reasonSet else { return }
+                reasonSet = true
+                reason = initialReason
+                if initialReason == .childSafety || initialReason == .violence { includeMessages = true }
+            }
             .alert("Report Sent", isPresented: $sent) {
                 Button("OK") { dismiss() }
             } message: {
@@ -515,7 +546,8 @@ struct ReportContactSheet: View {
                     accountId: account,
                     reason: reason,
                     details: details,
-                    includeRecentMessages: includeMessages
+                    includeRecentMessages: includeMessages || reason.describesFilesOnly,
+                    anonymous: anonymous
                 )
                 if shouldBlock { service.blockAccount(account) }
                 sent = true

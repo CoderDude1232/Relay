@@ -590,17 +590,29 @@ class NotificationService: UNNotificationServiceExtension {
         return resolvedName(forAccount: account, fallback: username, in: storage)
     }
 
-    // Same order as MessagingService.resolveDisplayName: nickname (kv),
-    // profile display name, username.
+    // Same order as MessagingService.resolveDisplayName: nickname (kv), the
+    // name in the user's Contacts (kv), profile display name, username.
     private func resolvedName(forAccount account: String, fallback: String?, in storage: SecureStore) -> String? {
         if !account.isEmpty,
            let nick = (try? storage.database.query(
                "SELECT value FROM kv WHERE key = ?", [.text("nick:\(account)")]
            ).first?.first?.string) ?? nil, !nick.isEmpty { return nick }
         if !account.isEmpty,
+           let data = (try? storage.database.query(
+               "SELECT value FROM kv WHERE key = ?", [.text("contact-link:\(account)")]
+           ).first?.first?.data) ?? nil,
+           let link = try? JSONDecoder().decode(LinkedContactName.self, from: data), !link.name.isEmpty {
+            return link.name
+        }
+        if !account.isEmpty,
            let name = (try? storage.database.query(
                "SELECT display_name FROM profiles WHERE account_id = ?", [.text(account)]
            ).first?.first?.string) ?? nil, !name.isEmpty { return name }
         return fallback
     }
+}
+
+/// The name field of the app's `ContactLink` (stored as JSON in kv).
+private struct LinkedContactName: Decodable {
+    let name: String
 }

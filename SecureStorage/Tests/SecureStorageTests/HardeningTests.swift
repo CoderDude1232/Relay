@@ -433,6 +433,35 @@ struct MessageRequestTests {
     }
 }
 
+struct RekeyConversationTests {
+    /// The local Relay chat moves to the Relay Team account with its notices,
+    /// or joins the team's chat if a message from the team made one first.
+    @Test func movesOrMergesTheChat() throws {
+        let storage = try SecureStore(path: tempPath(), key: .random(), credentials: Credentials())
+        let messages = storage.messages
+        let local = try messages.conversation(withPeer: "relay.official", username: "relay")
+        try messages.insertMessage(id: "n1", conversationId: local, isOutgoing: false, body: "notice",
+                                   timestamp: 1, status: .received, senderAccount: "relay.official")
+        #expect(try messages.rekeyConversation(fromPeer: "relay.official", toPeer: "team") == local)
+        #expect(try messages.conversation(withPeer: "team") == local)
+        #expect(try messages.messages(in: local).map(\.senderAccount) == ["team"])
+        #expect(try messages.rekeyConversation(fromPeer: "relay.official", toPeer: "team") == nil)
+
+        // A team message arrived first (a request), then the local chat joins it.
+        let storage2 = try SecureStore(path: tempPath(), key: .random(), credentials: Credentials())
+        let m2 = storage2.messages
+        let old = try m2.conversation(withPeer: "relay.official")
+        try m2.insertMessage(id: "n2", conversationId: old, isOutgoing: false, body: "notice",
+                             timestamp: 1, status: .received, senderAccount: "relay.official")
+        let team = try m2.conversation(withPeer: "team", accepted: true)
+        try m2.insertMessage(id: "t1", conversationId: team, isOutgoing: false, body: "hi",
+                             timestamp: 2, status: .received, senderAccount: "team")
+        #expect(try m2.rekeyConversation(fromPeer: "relay.official", toPeer: "team") == team)
+        #expect(try m2.messages(in: team).map(\.id).sorted() == ["n2", "t1"])
+        #expect(try m2.conversations().count == 1)
+    }
+}
+
 struct OrderingAndSearchTests {
     @Test func olderPollVoteNeverReplacesNewer() throws {
         let storage = try SecureStore(path: tempPath(), key: .random(), credentials: Credentials())

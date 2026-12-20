@@ -451,6 +451,14 @@ type AccountSession struct {
 	Session  Session
 }
 
+// SessionCount is the number of live device connections, for the admin
+// status page. A count only: it says nothing about who is connected.
+func (h *Hub) SessionCount() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.sessions)
+}
+
 // AccountSessions returns the account's live sessions (a snapshot).
 func (h *Hub) AccountSessions(accountID string) []AccountSession {
 	h.mu.RLock()

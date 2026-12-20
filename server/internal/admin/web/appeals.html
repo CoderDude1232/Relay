@@ -1,0 +1,51 @@
+{{template "head" "Appeals"}}
+<script src="/static/webauthn.js" defer></script>
+<script src="/static/actions.js" defer></script>
+</head>
+<body>
+{{template "topbar" .PageHeader}}
+<main>
+  <div class="page-head">
+    <div>
+      <h1>Appeals</h1>
+      <p class="muted small">Review requests from blocked iPhones and iPads. Relay can't tell which account was banned on a phone; Apple gives only the month it was marked. A phone sold on was usually marked months before it asks.</p>
+    </div>
+  </div>
+  <section>
+    <nav class="tabs">
+      <a href="/appeals"{{if eq .Filter "open"}} aria-current="page"{{end}}>Open</a>
+      <a href="/appeals?status=approved"{{if eq .Filter "approved"}} aria-current="page"{{end}}>Approved</a>
+      <a href="/appeals?status=redeemed"{{if eq .Filter "redeemed"}} aria-current="page"{{end}}>Unblocked</a>
+      <a href="/appeals?status=declined"{{if eq .Filter "declined"}} aria-current="page"{{end}}>Declined</a>
+      <a href="/appeals?status=all"{{if eq .Filter "all"}} aria-current="page"{{end}}>All</a>
+    </nav>
+    {{if .DBErr}}<p class="error">Couldn't read the appeals.</p>{{end}}
+    {{if not .Appeals}}<p class="empty">Nothing here.</p>{{end}}
+    {{range .Appeals}}
+    <div class="card appeal">
+      <div class="appeal-meta">
+        {{template "pill" .Status}}
+        <span>Asked {{time .CreatedAt}}</span>
+        <span>Marked by Apple {{if .BanMonth}}{{.BanMonth}}{{else}}at an unknown time{{end}}</span>
+        {{if .DecidedAt}}<span>Decided {{time .DecidedAt}}</span>{{end}}
+      </div>
+      {{if .Message}}<blockquote>{{.Message}}</blockquote>{{else}}<p class="muted">No message.</p>{{end}}
+      {{if eq .Status "open"}}
+      <div class="row">
+        <button type="button" data-action="approve" data-base="/appeals/{{.ID}}/action/"
+          data-title="Unblock this iPhone?"
+          data-text="Apple's mark is cleared and Relay lets the phone back in. Anyone holding it can make a Relay account on it again. The banned account's email, number and sign-in stay banned."
+          data-confirm="Unblock with passkey">Unblock iPhone…</button>
+        <button type="button" class="ghost" data-action="decline" data-base="/appeals/{{.ID}}/action/"
+          data-title="Decline this request?"
+          data-text="The phone stays blocked. It can ask again later."
+          data-confirm="Decline with passkey">Decline…</button>
+      </div>
+      {{end}}
+    </div>
+    {{end}}
+  </section>
+  {{template "action-dialog" .CSRF}}
+</main>
+</body>
+</html>
