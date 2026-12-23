@@ -22,10 +22,14 @@ import UniformTypeIdentifiers
         (UserDefaults.standard.object(forKey: key) as? Bool) ?? enabledByDefault
     }
 
-    /// At launch, before the database opens.
-    static func configure() async {
-        enabledByDefault = await isTestBuild()
-        apply()
+    /// At launch. Doesn't wait for StoreKit, which can be slow offline: lines
+    /// stay in memory until it answers, unless the user has already chosen.
+    static func configure() {
+        if UserDefaults.standard.object(forKey: key) != nil { apply() }
+        Task {
+            enabledByDefault = await isTestBuild()
+            apply()
+        }
     }
 
     /// Also called after sign-out clears the persisted choice.

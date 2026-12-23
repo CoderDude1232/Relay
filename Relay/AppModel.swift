@@ -194,7 +194,7 @@ final class AppModel {
     }
 
     func boot() async {
-        await DebugLogSetting.configure()
+        DebugLogSetting.configure()
         refreshFallbackHost()  // also starts listening for switches
         Self.removeRetiredICloudBackup()
         if proxyMonitorTask == nil { startProxyMonitor() }

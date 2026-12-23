@@ -5,6 +5,10 @@
 - [ ] Two-phone device pass (`TESTING.md`): push, multi-device sync, iCloud
       backup/restore, groups, call links, mid-call TURN failover (run the outage
       test from the `relay-vps-deploy` memory while a call is up).
+- [ ] Before App Store submission: remove the temporary debug log (About →
+      Debug Log, `DebugLogView`, `DebugLog.swift`'s store) and add schema
+      version 30 that drops `debug_log`. Keep the version 29 step and
+      `PrivacyRedactor`'s rules.
 - [x] CloudKit **production** schema deployed (2026-10-10).
 - [x] Reviewer demo accounts + export-compliance answer (2026-10-10).
 - [x] Server batch deployed (contentless push, email-at-rest, groups, sealed

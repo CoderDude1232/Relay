@@ -34,6 +34,8 @@ const (
 	// failure afterwards adds a reporter_update_failed.
 	ActionReporterUpdated      = "reporter_updated"
 	ActionReporterUpdateFailed = "reporter_update_failed"
+	// A chat link to a reporter or reported account shown (contact.go).
+	ActionContactOpened = "conversation_opened"
 	// A report referred to an agency, or a danger to life reported to
 	// police (referrals.go). These entries are the lasting record.
 	ActionReportReferred = "report_referred"

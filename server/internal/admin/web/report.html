@@ -62,7 +62,7 @@
         {{else}}<p class="muted small">This report has no files.</p>{{end}}
       </section>
       <section id="reporter">
-        <div class="card-head"><h2>Reporter</h2>{{if .ReporterUpdate}}<span class="pill good">Told: {{.ReporterUpdateLabel}}</span>{{end}}</div>
+        <div class="card-head"><h2>Reporter and contact</h2>{{if .ReporterUpdate}}<span class="pill good">Told: {{.ReporterUpdateLabel}}</span>{{end}}</div>
         {{if not .ReporterAccount}}<p class="muted small">Filed anonymously, so the reporter can't be sent updates or asked anything.</p>
         {{else}}
         <p class="muted small">Sends a status line to <code>{{account .ReporterUsername .ReporterAccount}}</code>'s Relay ✓ chat, naming this report as {{.Ref}}. Only the status goes, never what was reported. To ask them something, message them from the Relay Team account.</p>
@@ -74,6 +74,11 @@
           <button type="submit" name="status" value="no_action" class="small ghost">No action taken</button>
         </form>
         {{end}}
+        <form method="post" action="/reports/{{.ID}}/contact" class="row">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          {{if .ReporterAccount}}<button type="submit" name="who" value="reporter" class="small ghost">Message reporter</button>{{end}}
+          {{if .ReportedUsername}}<button type="submit" name="who" value="reported" class="small ghost">Message reported account</button>{{end}}
+        </form>
       </section>
       <section id="authorities">
         <div class="card-head"><h2>Authorities</h2>{{with $.Referrals}}<span class="pill good">{{len .}} recorded</span>{{end}}</div>

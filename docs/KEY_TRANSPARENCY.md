@@ -37,6 +37,13 @@ Merkle tree** (SMT, depth 256) and publishes a **signed head**.
    bundle's key; `chain_v` from `chain_{v-1}`; the SMT path from that leaf
    reaches the head's root; the head's signature; and the head is consistent
    with the last head this device saw. Any failure is a safety warning.
+   Two cases aren't failures. An account signed out everywhere has a proven,
+   empty key list, which doesn't contradict the key held as long as the relay
+   gives out no devices for them either; if it does, that's a warning and
+   nothing is sent. Keys kept from their older devices are dropped then, so
+   only the newest is compared. And when the listed key isn't the
+   one held, the app fetches the contact's current devices and checks that key
+   before warning, as they may only have signed in again.
 2. **Monitoring itself**: each device periodically fetches its own account's
    full version list (with openings, only for its own account) and checks
    every version commits to a key this account actually had. A version it

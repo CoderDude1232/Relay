@@ -498,6 +498,10 @@ final class MessagingService {
     /// Server-flagged demo account: it can only reach other demo accounts and
     /// its login can't change.
     var isDemoAccount: Bool = UserDefaults.standard.bool(forKey: MessagingService.demoAccountKey)
+    /// Child safety and terrorism reports this account filed that the Relay
+    /// team hasn't closed: reported username (or account id) → filed at, ms.
+    /// While any is open, the Relay Team chat takes no photos or files.
+    var openSensitiveReports: [String: Int64] = MessagingService.loadOpenSensitiveReports()
 
     /// For a demo account, also adds the other demo accounts to the chat list.
     func refreshDemoStatus() async {
@@ -1356,6 +1360,17 @@ final class MessagingService {
             guard let peer = try? peerAccount(for: conversationId) else { return }
             // The chat UI hides the composer for blocked peers; this is a backstop.
             if isBlocked(peer) { return }
+            // No material to the Relay team while a child safety or terrorism
+            // report is open (the composer hides attachments too).
+            // Voice messages still go: they're how someone explains.
+            if isRelayOfficial(peer), blocksRelayAttachments,
+               pending.contains(where: { !$0.contentType.hasPrefix("audio/") }) || !staged.isEmpty {
+                for item in staged { stagedUploads.removeValue(forKey: item.id)?.cancel() }
+                postRelayNotice(Self.relayAttachmentsBlockedText)
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                await sendMessage(text, in: conversationId, replyTo: replyTo, linkPreview: linkPreview, silent: silent)
+                return
+            }
 
             // Note to Self: libsignal can't hold a session with its own address,
             // so store locally. Attachments stay sealed on-device.
@@ -4837,10 +4852,12 @@ final class MessagingService {
         }
     }
 
-    private func refreshSessions(withPeer account: String) async throws {
+    func refreshSessions(withPeer account: String) async throws {
+        var devicesServed = false
         defer {
             if account != credentials.accountId {
-                Task { await self.refreshTransparency(peer: account) }
+                let served = devicesServed
+                Task { await self.refreshTransparency(peer: account, devicesServed: served) }
             }
         }
         let bundles: [PeerPreKeyBundle]
@@ -4876,6 +4893,7 @@ final class MessagingService {
                 rememberAccessKey(accessKey, for: account)
             }
         }
+        devicesServed = !bundles.isEmpty
         var devices: [PeerDevice] = []
         // Trust on first use is per account, not per device: a new device id
         // alone must never approve keys stored earlier (e.g. one a forged
@@ -4923,6 +4941,13 @@ final class MessagingService {
         }
         if let keyChange { throw keyChange }
         try storeKnownDevices(devices, ofPeer: account)
+        if !firstContact, devicesServed, keyTransparencyStatus[account] == .signedOut {
+            // The directory listed no key for them, yet here are devices: they
+            // just signed in again, or the relay is making them up.
+            guard await confirmFirstContactKey(peer: account) else {
+                throw safetyBlock(.directoryMismatch, peer: account)
+            }
+        }
         if firstContact {
             // Trusting a key for the first time waits for the key directory, so
             // a fake key the relay hands out is refused before anything is

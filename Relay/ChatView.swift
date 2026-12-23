@@ -187,6 +187,9 @@ struct ChatView: View {
     private var isRelayOfficial: Bool { conversation.map { service.isRelayOfficial($0.peerAccount) } ?? false }
     /// The official chat is read-only until the Relay Team account exists.
     private var isReadOnlyRelay: Bool { isRelayOfficial && !service.relayTeamChat }
+    /// The Relay Team chat takes no photos or files while this account has an
+    /// open child safety or terrorism report.
+    private var noAttachments: Bool { isNoteToSelf || (isRelayOfficial && service.blocksRelayAttachments) }
     /// The 1:1 peer if blocked. The composer is replaced with an unblock bar,
     /// since sends to a blocked peer are dropped.
     private var blockedPeer: String? {
@@ -1317,7 +1320,7 @@ struct ChatView: View {
         if !isGroup, !didCheckTransparency, let peer = service.verificationPeer(for: conversationId) {
             didCheckTransparency = true
             Task {
-                await service.refreshTransparency(peer: peer)
+                await service.refreshTransparency(peer: peer, refetchDevices: true)
                 verification = service.peerVerification(for: conversationId)
             }
         }
@@ -1777,7 +1780,10 @@ struct ChatView: View {
                 } else {
                     HStack(alignment: .bottom, spacing: 6) {
                         Menu {
-                            if !isNoteToSelf {
+                            if isRelayOfficial && service.blocksRelayAttachments {
+                                Text("Photos and files are off while your report is open")
+                            }
+                            if !noAttachments {
                                 Button("Photos & Videos", systemImage: "photo") { showingPhotoPicker = true }
                                 if cameraAvailable {
                                     Button("Camera", systemImage: "camera") { showingCamera = true }
@@ -1823,7 +1829,7 @@ struct ChatView: View {
                             context: composerContext,
                             isFocused: $composerFocused,
                             onSubmit: { send() },
-                            onPasteImages: editingMessage == nil && !isNoteToSelf ? { pasteImages($0) } : nil
+                            onPasteImages: editingMessage == nil && !noAttachments ? { pasteImages($0) } : nil
                         )
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(minHeight: Self.composerControlHeight)
@@ -2441,7 +2447,7 @@ struct ChatView: View {
     /// Whether this chat currently has a composer to attach to.
     private var acceptsDrops: Bool {
         !isReadOnlyRelay && !isRequest && blockedPeer == nil && !isAnnounceOnlyBlocked
-            && !isSelectingMessages && !recorder.isRecording && !isNoteToSelf
+            && !isSelectingMessages && !recorder.isRecording && !noAttachments
     }
 
     /// Photos, videos and files dropped onto the chat (iPad drag and drop)

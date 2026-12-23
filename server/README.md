@@ -335,6 +335,9 @@ carries no report content. The last update is kept on the report
 (`reporter_update`, `reporter_update_at`) for the panel. The app shows it in the
 Relay ✓ chat (the Relay Team's end-to-end encrypted chat), where it also confirms
 each non-anonymous report when it's sent.
+While a child safety or terrorism report is open there (until an `actioned` or
+`no_action` update about the same username, or 30 days), the app sends no photos
+or files to the Relay Team chat. See `docs/ADMIN_PANEL.md`.
 
 ### Account password on the wire
 

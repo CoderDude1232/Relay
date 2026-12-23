@@ -124,6 +124,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /reports/{id}/status", s.handleReportStatus)
 	mux.HandleFunc("POST /reports/{id}/referral", s.handleReportReferral)
 	mux.HandleFunc("POST /reports/{id}/reporter-update", s.handleReporterUpdate)
+	mux.HandleFunc("POST /reports/{id}/contact", s.handleReportContact)
 	mux.HandleFunc("POST /reports/{id}/action/begin", s.handleActionBegin)
 	mux.HandleFunc("POST /reports/{id}/action/finish", s.handleActionFinish)
 	mux.HandleFunc("GET /fingerprints", s.handleFingerprints)
