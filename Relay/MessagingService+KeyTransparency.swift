@@ -9,6 +9,7 @@
 //
 
 import Foundation
+import RelayCore
 import RelayKit
 import SecureStorage
 
@@ -18,6 +19,9 @@ extension MessagingService {
         case verified
         /// The directory lists a different key: someone may be intercepting.
         case mismatch
+        /// The directory lists no key: they're signed out everywhere. Nothing
+        /// contradicts the key we hold, and there's no one to encrypt to.
+        case signedOut
         /// Couldn't check (offline, or nothing published yet).
         case unavailable
     }
@@ -40,18 +44,50 @@ extension MessagingService {
     /// Checks `peer`'s key against the directory and records the result. A key
     /// changed in the last minute may not be published yet, so a mismatch is
     /// checked again before it counts.
+    ///
+    /// `refetchDevices` asks the relay for their current devices when the
+    /// directory doesn't list the key we hold: someone who signed in again has
+    /// a new one, and ours is only out of date. `devicesServed` says the relay
+    /// has just given us devices for them, so listing no key is a contradiction.
     @discardableResult
-    func refreshTransparency(peer: String) async -> TransparencyStatus {
+    func refreshTransparency(peer: String, refetchDevices: Bool = false,
+                             devicesServed: Bool = false) async -> TransparencyStatus {
         guard peer != credentials.accountId, peer != Self.relayLocalAccount,
-              let key = currentIdentityKey(of: peer)
+              var key = currentIdentityKey(of: peer)
         else { return .unavailable }
+        var served = devicesServed
         var status = await lookUp(peer: peer, key: key)
-        if status == .mismatch {
+        if refetchDevices, status == .mismatch || status == .signedOut {
+            do {
+                try await refreshSessions(withPeer: peer)
+                served = true
+            } catch is SafetyNumberChangedError {
+                served = true
+            } catch let error where Self.isRecipientSignedOut(error) {
+                if status == .signedOut { keepNewestIdentityOnly(of: peer) }
+            } catch {}
+            if let current = currentIdentityKey(of: peer), current != key || served {
+                key = current
+                status = await lookUp(peer: peer, key: key)
+            }
+        }
+        if status == .mismatch || (status == .signedOut && served) {
             try? await Task.sleep(for: .seconds(75))
             if currentIdentityKey(of: peer) == key { status = await lookUp(peer: peer, key: key) }
+            if status == .signedOut, served { status = .mismatch }
         }
         record(status, peer: peer, key: key)
         return status
+    }
+
+    /// Drops the keys of a signed-out contact's older devices, which otherwise
+    /// look like devices that disagree: with no current devices to compare
+    /// against, nothing else would ever clear them. A newest key we haven't
+    /// accepted still shows as changed.
+    private func keepNewestIdentityOnly(of peer: String) {
+        guard let newest = try? storage.signalStore.newestIdentityDeviceId(address: peer) else { return }
+        try? storage.signalStore.pruneIdentities(address: peer, keepingDeviceIds: [newest])
+        refreshConversations()
     }
 
     private func lookUp(peer: String, key: Data) async -> TransparencyStatus {
@@ -73,7 +109,9 @@ extension MessagingService {
                 lookup = try await apiClient.keyTransparencyLookup(account: peer, since: since)
             }
             guard await acceptHead(lookup.head) else { return .mismatch }
-            try KeyTransparency.verify(lookup, account: peer, key: key, signPublicKeys: trustedSignKeys())
+            let signedOut = KeyTransparency.listsNoKeys(lookup)
+            try KeyTransparency.verify(lookup, account: peer, key: signedOut ? nil : key,
+                                       signPublicKeys: trustedSignKeys())
             // Their history must have grown from what we accepted before, so a
             // key shown once and later swapped back doesn't go unnoticed.
             if let seen {
@@ -81,7 +119,7 @@ extension MessagingService {
             }
             storeSeenState(Self.peerStateKey(peer), version: lookup.version, chain: KeyTransparency.latestChain(lookup))
             keyTransparencyCheckedAt[peer] = Date()
-            return .verified
+            return signedOut ? .signedOut : .verified
         } catch is KeyTransparency.Failure {
             return .mismatch
         } catch {
@@ -97,11 +135,13 @@ extension MessagingService {
               let key = currentIdentityKey(of: peer)
         else { return true }
         var status = await lookUp(peer: peer, key: key)
-        if status == .mismatch {
+        if status == .mismatch || status == .signedOut {
             // A key made in the last minute may not be published yet.
             try? await Task.sleep(for: .seconds(75))
             status = currentIdentityKey(of: peer) == key ? await lookUp(peer: peer, key: key) : .unavailable
         }
+        // The relay just gave us this key, so listing none contradicts it.
+        if status == .signedOut { status = .mismatch }
         record(status, peer: peer, key: key)
         return status != .mismatch
     }

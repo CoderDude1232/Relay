@@ -321,6 +321,14 @@ public enum KeyTransparency {
         }
     }
 
+    /// Whether `lookup` commits to an empty key list: the account had keys
+    /// once and is now signed out everywhere. Says nothing about the proofs;
+    /// check those with `verify(_:account:key:)` and a nil key.
+    public static func listsNoKeys(_ lookup: Lookup) -> Bool {
+        guard lookup.version > 0, let nonce = lookup.nonce, let keys = lookup.keys else { return false }
+        return keys.isEmpty && commit(nonce: nonce, keys: keys) == lookup.commitment
+    }
+
     /// The chain value a lookup ends at.
     public static func latestChain(_ lookup: Lookup) -> Data {
         chain(prev: lookup.prevChain, version: lookup.version, commitment: lookup.commitment)

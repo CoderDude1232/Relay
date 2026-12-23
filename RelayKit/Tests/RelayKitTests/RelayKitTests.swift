@@ -246,3 +246,24 @@ struct TunnelBypassTests {
         #expect(!RelayAPIClient.mayBypassTunnel(request("GET", "v1/attachments/abc/extra")))
     }
 }
+
+@Suite struct KeyTransparencyEmptyListTests {
+    private func lookup(version: UInt32 = 3, keys: [Data]?, committed: [Data]) -> RelayKit.KeyTransparency.Lookup {
+        let nonce = Data(repeating: 7, count: 32)
+        let commitment = RelayKit.KeyTransparency.commit(nonce: nonce, keys: committed)
+        let proof = RelayKit.KeyTransparency.Proof(bitmap: Data(), siblings: [])
+        let head = RelayKit.KeyTransparency.Head(epoch: 1, smtRoot: Data(), logSize: 1, logRoot: Data(), time: 0, sig: Data())
+        return .init(vrfProof: Data(), version: version, commitment: commitment, prevChain: Data(count: 32),
+                     nonce: nonce, keys: keys, proof: proof, head: head)
+    }
+
+    /// Only a list that commits to no keys counts as signed out.
+    @Test func onlyACommittedEmptyListCounts() {
+        let key = Data(repeating: 5, count: 33)
+        #expect(RelayKit.KeyTransparency.listsNoKeys(lookup(keys: [], committed: [])))
+        #expect(!RelayKit.KeyTransparency.listsNoKeys(lookup(keys: [], committed: [key])))
+        #expect(!RelayKit.KeyTransparency.listsNoKeys(lookup(keys: [key], committed: [key])))
+        #expect(!RelayKit.KeyTransparency.listsNoKeys(lookup(keys: nil, committed: [])))
+        #expect(!RelayKit.KeyTransparency.listsNoKeys(lookup(version: 0, keys: [], committed: [])))
+    }
+}

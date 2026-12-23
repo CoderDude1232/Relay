@@ -4845,10 +4845,12 @@ final class MessagingService {
         }
     }
 
-    private func refreshSessions(withPeer account: String) async throws {
+    func refreshSessions(withPeer account: String) async throws {
+        var devicesServed = false
         defer {
             if account != credentials.accountId {
-                Task { await self.refreshTransparency(peer: account) }
+                let served = devicesServed
+                Task { await self.refreshTransparency(peer: account, devicesServed: served) }
             }
         }
         let bundles: [PeerPreKeyBundle]
@@ -4884,6 +4886,7 @@ final class MessagingService {
                 rememberAccessKey(accessKey, for: account)
             }
         }
+        devicesServed = !bundles.isEmpty
         var devices: [PeerDevice] = []
         // Trust on first use is per account, not per device: a new device id
         // alone must never approve keys stored earlier (e.g. one a forged
@@ -4931,6 +4934,13 @@ final class MessagingService {
         }
         if let keyChange { throw keyChange }
         try storeKnownDevices(devices, ofPeer: account)
+        if !firstContact, devicesServed, keyTransparencyStatus[account] == .signedOut {
+            // The directory listed no key for them, yet here are devices: they
+            // just signed in again, or the relay is making them up.
+            guard await confirmFirstContactKey(peer: account) else {
+                throw SafetyNumberChangedError(peer: account)
+            }
+        }
         if firstContact {
             // Trusting a key for the first time waits for the key directory, so
             // a fake key the relay hands out is refused before anything is

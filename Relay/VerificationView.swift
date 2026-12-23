@@ -69,7 +69,7 @@ struct VerificationView: View {
             reload()
             // Checked against the key directory every visit, so "verified
             // automatically" doesn't depend on something else having checked.
-            await service.refreshTransparency(peer: peer)
+            await service.refreshTransparency(peer: peer, refetchDevices: true)
             reload()
         }
         .sheet(isPresented: $showingScanner) {
@@ -222,7 +222,7 @@ struct VerificationView: View {
                     Task {
                         if let peer {
                             await service.refreshPeerIdentitiesIfConflicting(peer: peer)
-                            await service.refreshTransparency(peer: peer)
+                            await service.refreshTransparency(peer: peer, refetchDevices: true)
                         }
                         reload()
                     }

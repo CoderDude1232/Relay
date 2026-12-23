@@ -1321,7 +1321,7 @@ struct ChatView: View {
         if !isGroup, !didCheckTransparency, let peer = service.verificationPeer(for: conversationId) {
             didCheckTransparency = true
             Task {
-                await service.refreshTransparency(peer: peer)
+                await service.refreshTransparency(peer: peer, refetchDevices: true)
                 verification = service.peerVerification(for: conversationId)
             }
         }
