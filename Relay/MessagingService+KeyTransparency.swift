@@ -65,19 +65,27 @@ extension MessagingService {
                 served = true
             } catch let error where Self.isRecipientSignedOut(error) {
                 if status == .signedOut { keepNewestIdentityOnly(of: peer) }
-            } catch {}
+            } catch {
+                safetyLog.warning("fetching current devices for \(DebugLog.shared.tag(peer: peer)) failed: \(error)")
+            }
             if let current = currentIdentityKey(of: peer), current != key || served {
                 key = current
                 status = await lookUp(peer: peer, key: key)
             }
         }
         if status == .mismatch || (status == .signedOut && served) {
+            safetyLog.info("directory \(String(describing: status)) for \(logTags(peer, key)), devices served \(served); checking again in 75 s")
             try? await Task.sleep(for: .seconds(75))
             if currentIdentityKey(of: peer) == key { status = await lookUp(peer: peer, key: key) }
             if status == .signedOut, served { status = .mismatch }
         }
         record(status, peer: peer, key: key)
         return status
+    }
+
+    /// "c-… k-…": the contact and key tags for a debug-log line.
+    private func logTags(_ peer: String, _ key: Data) -> String {
+        "\(DebugLog.shared.tag(peer: peer)) \(DebugLog.shared.tag(key: key))"
     }
 
     /// Drops the keys of a signed-out contact's older devices, which otherwise
@@ -108,7 +116,10 @@ extension MessagingService {
             } else {
                 lookup = try await apiClient.keyTransparencyLookup(account: peer, since: since)
             }
-            guard await acceptHead(lookup.head) else { return .mismatch }
+            guard await acceptHead(lookup.head) else {
+                safetyLog.warning("directory head rejected (lookup for \(DebugLog.shared.tag(peer: peer)))")
+                return .mismatch
+            }
             let signedOut = KeyTransparency.listsNoKeys(lookup)
             try KeyTransparency.verify(lookup, account: peer, key: signedOut ? nil : key,
                                        signPublicKeys: trustedSignKeys())
@@ -120,9 +131,11 @@ extension MessagingService {
             storeSeenState(Self.peerStateKey(peer), version: lookup.version, chain: KeyTransparency.latestChain(lookup))
             keyTransparencyCheckedAt[peer] = Date()
             return signedOut ? .signedOut : .verified
-        } catch is KeyTransparency.Failure {
+        } catch let failure as KeyTransparency.Failure {
+            safetyLog.warning("directory check failed for \(logTags(peer, key)): \(String(describing: failure))")
             return .mismatch
         } catch {
+            safetyLog.info("directory check unavailable for \(DebugLog.shared.tag(peer: peer)): \(error)")
             return .unavailable
         }
     }
@@ -136,6 +149,7 @@ extension MessagingService {
         else { return true }
         var status = await lookUp(peer: peer, key: key)
         if status == .mismatch || status == .signedOut {
+            safetyLog.info("first contact: directory \(String(describing: status)) for \(logTags(peer, key)); checking again in 75 s")
             // A key made in the last minute may not be published yet.
             try? await Task.sleep(for: .seconds(75))
             status = currentIdentityKey(of: peer) == key ? await lookUp(peer: peer, key: key) : .unavailable
@@ -151,6 +165,10 @@ extension MessagingService {
     /// whose key everyone is shown the same).
     private func record(_ status: TransparencyStatus, peer: String, key: Data) {
         var changed = keyTransparencyStatus[peer] != status
+        if changed {
+            let before = keyTransparencyStatus[peer].map { String(describing: $0) } ?? "unchecked"
+            safetyLog.info("directory status \(logTags(peer, key)): \(before) -> \(String(describing: status))")
+        }
         keyTransparencyStatus[peer] = status
         if status == .verified, currentIdentityKey(of: peer) == key,
            acknowledgeIdentityConfirmedByDirectory(peer: peer, key: key) {

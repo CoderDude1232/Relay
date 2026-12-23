@@ -438,5 +438,28 @@ enum Schema {
             try db.run("ALTER TABLE profiles ADD COLUMN email TEXT;")
             try db.run("PRAGMA user_version = 28;")
         }
+        try step(db, to: 29) {
+            // Earlier debug-log test builds used version 28 for the log, so
+            // their databases may have skipped the profile columns above.
+            let profileColumns = try db.query("SELECT name FROM pragma_table_info('profiles');")
+                .compactMap { $0.first?.string }
+            if !profileColumns.contains("phone") {
+                try db.run("ALTER TABLE profiles ADD COLUMN phone TEXT;")
+            }
+            if !profileColumns.contains("email") {
+                try db.run("ALTER TABLE profiles ADD COLUMN email TEXT;")
+            }
+            // The shareable debug log (DebugLog.swift): redacted lines only.
+            try db.run("""
+                CREATE TABLE IF NOT EXISTS debug_log (
+                    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+                    at       INTEGER NOT NULL,   -- ms since 1970
+                    level    TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    message  TEXT NOT NULL
+                );
+                """)
+            try db.run("PRAGMA user_version = 29;")
+        }
     }
 }
