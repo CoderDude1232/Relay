@@ -40,6 +40,7 @@ extension MessagingService {
         let name = cleaned.isEmpty ? nil : "@\(cleaned)"
         let which = name.map { "your report about \($0) (ref \(ref))" } ?? "your report (ref \(ref))"
         let replyHint = relayTeamChat ? " If you have questions, reply here." : ""
+        if status == "actioned" || status == "no_action" { closeSensitiveReport(reportedUsername: cleaned) }
         switch status {
         case "reviewing":
             postRelayNotice("Update on \(which): we're looking into it.\(replyHint)")
@@ -52,12 +53,50 @@ extension MessagingService {
         }
     }
 
+    static let openSensitiveReportsKey = "relay.openSensitiveReports"
+    static let relayAttachmentsBlockedText = "Photos and files can't be sent to the Relay team while your child safety or terrorism report is open. Please don't send the material itself: describe what you saw, and we'll ask if we need anything else."
+    /// How long a report counts as open without an update closing it.
+    static let sensitiveReportOpenMs: Int64 = 30 * 24 * 60 * 60 * 1000
+
+    static func loadOpenSensitiveReports() -> [String: Int64] {
+        let raw = UserDefaults.standard.dictionary(forKey: openSensitiveReportsKey) ?? [:]
+        return raw.compactMapValues { ($0 as? NSNumber)?.int64Value }
+    }
+
+    /// Whether the Relay Team chat refuses photos and files right now.
+    var blocksRelayAttachments: Bool {
+        let cutoff = Int64(Date().timeIntervalSince1970 * 1000) - Self.sensitiveReportOpenMs
+        return openSensitiveReports.values.contains { $0 > cutoff }
+    }
+
+    private func saveOpenSensitiveReports() {
+        let cutoff = Int64(Date().timeIntervalSince1970 * 1000) - Self.sensitiveReportOpenMs
+        openSensitiveReports = openSensitiveReports.filter { $0.value > cutoff }
+        UserDefaults.standard.set(openSensitiveReports.mapValues { NSNumber(value: $0) }, forKey: Self.openSensitiveReportsKey)
+    }
+
+    /// A child safety or terrorism report was filed (not anonymously).
+    func noteSensitiveReportOpened(aboutAccount account: String) {
+        let key = username(forAccount: account)?.lowercased() ?? account
+        openSensitiveReports[key] = Int64(Date().timeIntervalSince1970 * 1000)
+        saveOpenSensitiveReports()
+    }
+
+    /// The team closed a report (actioned or no action): it no longer blocks.
+    private func closeSensitiveReport(reportedUsername: String) {
+        guard openSensitiveReports.removeValue(forKey: reportedUsername.lowercased()) != nil else { return }
+        saveOpenSensitiveReports()
+    }
+
     /// Confirms a report was sent, in the Relay chat where its updates arrive.
-    func noteReportSent(aboutAccount account: String) {
+    func noteReportSent(aboutAccount account: String, sensitive: Bool = false) {
         let who = displayName(forAccount: account)
-        postRelayNotice(relayTeamChat
-            ? "We received your report about \(who). We'll post updates on it here, and the Relay team may message you here if we need more detail."
-            : "We received your report about \(who). We'll post updates on it here.")
+        guard relayTeamChat else {
+            postRelayNotice("We received your report about \(who). We'll post updates on it here.")
+            return
+        }
+        postRelayNotice("We received your report about \(who). We'll post updates on it here, and the Relay team may message you here if we need more detail."
+            + (sensitive ? " Please don't send us the material itself: photos and files can't be sent here while this report is open." : ""))
     }
 
     func noteAccountCreated(username: String) {

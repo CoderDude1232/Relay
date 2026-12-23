@@ -1,0 +1,22 @@
+{{template "head" "Message"}}
+</head>
+<body>
+{{template "topbar" .PageHeader}}
+<main>
+  <div class="page-head">
+    <div>
+      <div class="crumbs"><a href="/reports">Reports</a> / <a href="/reports/{{.Report.ID}}">report</a> / message</div>
+      <h1>Message @{{.Username}}</h1>
+      <p class="muted small">The {{.Role}} on this {{reason .Report.Reason}} report (ref {{.Report.Ref}}). Chats are end-to-end encrypted, so they're sent from the Relay app signed in as the Relay Team, not from here. This was recorded in the audit log.</p>
+    </div>
+  </div>
+  <section>
+    <h2>Open the chat</h2>
+    <p>Scan with the Relay Team phone (Scan QR Code in Relay, or the Camera), or open the link on a device signed in as the team.</p>
+    <div class="qr">{{.QR}}</div>
+    <p><a href="{{.Link}}">{{.Link}}</a></p>
+    <p class="muted small">Say which report you're writing about (ref {{.Report.Ref}}). {{if eq .Role "reporter"}}Don't ask them to send the material itself: in a child safety or terrorism report their app won't send photos or files to the Relay Team while the report is open.{{else}}Keep to what's needed: they can see the report was made, not who made it, unless you tell them.{{end}}</p>
+  </section>
+</main>
+</body>
+</html>

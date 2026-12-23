@@ -238,6 +238,27 @@ screens, the DeviceCheck header, and the daily token refresh.
 
 Not planned: anything in "What it must never be able to do".
 
+### Talking to reporters — built
+
+Each report has a **Reporter and contact** section:
+
+- **Updates**: *We're looking into it*, *We've taken action* or *No action
+  taken* go to the reporter's Relay ✓ chat (the Relay Team's end-to-end
+  encrypted chat) as a `ReportUpdate`: only the status, the report's ref (first
+  8 hex digits of its id) and the reported username. Audited
+  (`reporter_updated`) before relayd is asked; the last one sent shows on the
+  report. Anonymous reports have nobody to tell, and the app's anonymous
+  toggle says so.
+- **Message reporter / Message reported account**: the panel can't write into
+  an end-to-end encrypted chat, so it shows a `relay://add/<username>` link and
+  its QR code, to open with the Relay app signed in as the Relay Team (@relay).
+  Each one shown is audited (`conversation_opened`).
+- While a reporter's child safety or terrorism report is open (until an
+  actioned / no-action update, or 30 days), their app sends no photos or files
+  to the Relay Team chat (voice messages still go), so material isn't sent to
+  the team. That's enforced in the reporter's app, as the relay can't see what
+  a message holds.
+
 ### Referrals to authorities — built
 
 Australia's online safety standard (RES, s 16) asks Relay to tell police

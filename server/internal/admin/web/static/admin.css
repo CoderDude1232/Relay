@@ -243,3 +243,6 @@ dl.mail-head dt { color: var(--muted); }
 dl.mail-head dd { margin: 0; overflow-wrap: anywhere; text-align: left; justify-self: start; }
 pre.mail-body { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: .95rem; line-height: 1.5; margin: 0; padding: 1rem; background: var(--sunken); border-radius: 10px; max-height: 70vh; overflow: auto; }
 ul.mail-files { margin: .25rem 0 .5rem; padding-left: 1.1rem; }
+
+.qr { display: inline-block; padding: .5rem; background: #fff; border-radius: 10px; }
+.qr svg { display: block; }
