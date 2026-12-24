@@ -8,6 +8,7 @@
 //  Every choice is one Settings also has, and each page can be skipped.
 //
 
+import AppLock
 import SwiftUI
 import UIKit
 
@@ -355,7 +356,7 @@ private struct SetupPrivacyPage: View {
     @AppStorage(PrivacyPreferences.sendTypingKey) private var sendTyping = true
     @AppStorage(PrivacyPreferences.linkPreviewsKey) private var linkPreviews = true
     @AppStorage(AppSwitcherPrivacy.modeKey) private var appSwitcherMode = AppSwitcherPrivacy.Mode.content.rawValue
-    @AppStorage("relay.screenLockEnabled") private var appLock = false
+    @AppStorage(AppLockDefaults.screenLockEnabled) private var appLock = false
     @State private var readReceipts = true
     @Environment(ChatAppearance.self) private var environmentAppearance
     private var tint: Color { (ChatAppearance.app ?? environmentAppearance).bubbleTint }

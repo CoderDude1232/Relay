@@ -10,6 +10,7 @@
 		EC08E1F0307A4845002F3F7D /* RelayWatch Watch App.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = EC08E1D2307A4840002F3F7D /* RelayWatch Watch App.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		EC3C5102300B81C300D20386 /* NotificationServiceExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = EC3C50FB300B81C300D20386 /* NotificationServiceExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		EC3C5110300B90EA00D20386 /* LibSignalClient in Frameworks */ = {isa = PBXBuildFile; productRef = EC3C510F300B90EA00D20386 /* LibSignalClient */; };
+		EC7A10C3310A000000A10C01 /* AppLock in Frameworks */ = {isa = PBXBuildFile; productRef = EC7A10C2310A000000A10C01 /* AppLock */; };
 		EC3C5122300C4AAF00D20386 /* SecureStorage in Frameworks */ = {isa = PBXBuildFile; productRef = EC3C5121300C4AAF00D20386 /* SecureStorage */; };
 		EC3C5125300C4AC600D20386 /* CryptoCore in Frameworks */ = {isa = PBXBuildFile; productRef = EC3C5124300C4AC600D20386 /* CryptoCore */; };
 		EC3C5128300C4ADE00D20386 /* RelayKit in Frameworks */ = {isa = PBXBuildFile; productRef = EC3C5127300C4ADE00D20386 /* RelayKit */; };
@@ -330,6 +331,7 @@
 				ECFD00A7302F3B6400F3E5E4 /* WebRTC in Frameworks */,
 				EC3C5128300C4ADE00D20386 /* RelayKit in Frameworks */,
 				EC3C5122300C4AAF00D20386 /* SecureStorage in Frameworks */,
+				EC7A10C3310A000000A10C01 /* AppLock in Frameworks */,
 				EC42F1B93056CF3400A150CE /* Sodium in Frameworks */,
 				ECA1AD4B3018F09C001EF64A /* RelayCore in Frameworks */,
 				EC3C5125300C4AC600D20386 /* CryptoCore in Frameworks */,
@@ -554,6 +556,7 @@
 				ECA1AD4A3018F09C001EF64A /* RelayCore */,
 				ECFD00A6302F3B6400F3E5E4 /* WebRTC */,
 				EC42F1B83056CF3400A150CE /* Sodium */,
+				EC7A10C2310A000000A10C01 /* AppLock */,
 			);
 			productName = Relay;
 			productReference = EC3C50E9300B766C00D20386 /* Relay.app */;
@@ -776,6 +779,7 @@
 				EC3C5123300C4AC600D20386 /* XCLocalSwiftPackageReference "CryptoCore" */,
 				EC3C5126300C4ADE00D20386 /* XCLocalSwiftPackageReference "RelayKit" */,
 				ECA1AD493018F09C001EF64A /* XCLocalSwiftPackageReference "RelayCore" */,
+				EC7A10C1310A000000A10C01 /* XCLocalSwiftPackageReference "AppLock" */,
 				ECFD00A5302F3B6400F3E5E4 /* XCRemoteSwiftPackageReference "WebRTC" */,
 				EC42F1B73056CF3400A150CE /* XCRemoteSwiftPackageReference "swift-sodium" */,
 			);
@@ -1948,6 +1952,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = RelayCore;
 		};
+		EC7A10C1310A000000A10C01 /* XCLocalSwiftPackageReference "AppLock" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = AppLock;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -1970,6 +1978,11 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		EC7A10C2310A000000A10C01 /* AppLock */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = EC7A10C1310A000000A10C01 /* XCLocalSwiftPackageReference "AppLock" */;
+			productName = AppLock;
+		};
 		EC3C510F300B90EA00D20386 /* LibSignalClient */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = LibSignalClient;

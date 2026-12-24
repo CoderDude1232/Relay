@@ -93,6 +93,9 @@ jobs:
       - name: Test SecureStorage
         working-directory: SecureStorage
         run: xcodebuild test -scheme SecureStorage -destination "$SIMULATOR" -quiet
+      - name: Test AppLock
+        working-directory: AppLock
+        run: xcodebuild test -scheme AppLock -destination "$SIMULATOR" -quiet
       - name: Build RelayCore
         working-directory: RelayCore
         run: xcodebuild build -scheme RelayCore -destination "$SIMULATOR" -quiet

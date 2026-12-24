@@ -3,6 +3,7 @@
 //  Relay
 //
 
+import AppLock
 import Intents
 import LocalAuthentication
 import PhotosUI
@@ -1614,8 +1615,9 @@ private struct SecuritySettingsView: View {
     @State private var panicMode = PanicModeManager.shared
     @State private var showingPanicSettings = false
     @AppStorage(AppSwitcherPrivacy.modeKey) private var appSwitcherMode = AppSwitcherPrivacy.Mode.content.rawValue
-    @AppStorage("relay.screenLockEnabled") private var screenLockEnabled = false
-    @AppStorage("relay.screenLockTimeout") private var screenLockTimeout = 60
+    @AppStorage(AppLockDefaults.screenLockEnabled) private var screenLockEnabled = false
+    @AppStorage(AppLockDefaults.screenLockTimeout) private var screenLockTimeout = AppLockDefaults.defaultScreenLockTimeout
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         List {
@@ -1681,7 +1683,7 @@ private struct SecuritySettingsView: View {
                 NavigationLink(destination: PinLockSettingsView()) {
                     HStack(spacing: 14) {
                         SettingsIcon(systemName: "lock.shield.fill", color: .indigo)
-                        LabeledContent("Relay PIN Lock", value: PinLockManager.shared.mode == .off ? "Off" : "On")
+                        LabeledContent("Relay PIN Lock", value: model.appLock.mode == .off ? "Off" : "On")
                     }
                 }
             } footer: {
