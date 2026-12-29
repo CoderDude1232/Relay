@@ -61,6 +61,7 @@ final class NearbyLink {
     private var handshake: NearbyHandshake?
     private var keys: NearbyKeys?
     private var input = Data()
+    private var receivedBytes = 0
 
     private(set) var isReady = false
     private(set) var isClosed = false
@@ -110,7 +111,7 @@ final class NearbyLink {
         Task { [weak self] in
             try? await Task.sleep(for: limit)
             guard let self, !self.isReady, !self.isClosed else { return }
-            self.log?("handshake timed out, \(self.keys == nil ? "no hello" : "no answer") from the other phone")
+            self.log?("handshake timed out, \(self.keys == nil ? "no hello" : "no answer") from the other phone; \(self.receivedBytes) bytes in, \(self.channel.queuedBytes) still to go out")
             self.close()
         }
     }
@@ -228,6 +229,7 @@ final class NearbyLink {
     private func received(_ data: Data) {
         guard !isClosed else { return }
         input.append(data)
+        receivedBytes += data.count
         do {
             if keys == nil {
                 guard input.count >= NearbyHandshake.helloLength else { return }
