@@ -7,7 +7,7 @@
       test from the `relay-vps-deploy` memory while a call is up).
 - [ ] Before App Store submission: remove the temporary debug log (About →
       Debug Log, `DebugLogView`, `DebugLog.swift`'s store) and add schema
-      version 30 that drops `debug_log`. Keep the version 29 step and
+      version 31 that drops `debug_log`. Keep the version 29 step and
       `PrivacyRedactor`'s rules.
 - [x] CloudKit **production** schema deployed (2026-10-10).
 - [x] Reviewer demo accounts + export-compliance answer (2026-10-10).

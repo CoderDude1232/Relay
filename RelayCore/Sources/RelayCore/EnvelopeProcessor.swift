@@ -821,8 +821,15 @@ public struct EnvelopeProcessor: @unchecked Sendable {
             // covers this message. A message request can't change it.
             applyDisappearingTimer(content.expiresAfterMs, conversationId: conversationId, isSync: isSyncMessage)
             // A resend (Retry, or the automatic one after a dropped connection)
-            // arrives in a new envelope with the same timestamp and text.
-            if isResend(conversationId: conversationId, timestamp: storable(text.timestamp), body: text.body,
+            // arrives in a new envelope with the same timestamp and text. So
+            // does one that came over Bluetooth before the relay's copy, by
+            // when it may have been edited or deleted here: the claim still
+            // knows it.
+            let claim = storage.messages.textClaim(
+                sender: attestedAccount, chat: groupId ?? (isSyncMessage ? content.syncRecipient : ""),
+                timestamp: text.timestamp)
+            if try storage.messages.isEnvelopeProcessed(id: claim)
+                || isResend(conversationId: conversationId, timestamp: storable(text.timestamp), body: text.body,
                         isOutgoing: isSyncMessage, sender: groupId == nil ? nil : attestedAccount) {
                 var effects = EnvelopeSideEffects()
                 if !isSyncMessage { effects.deliveryReceiptTimestamp = text.timestamp }
@@ -839,6 +846,7 @@ public struct EnvelopeProcessor: @unchecked Sendable {
                         replyTo: quote, attachments: attachments, senderAccount: nil
                     )
                     saveLinkPreview(text, messageId: envelopeId)
+                    try storage.messages.claimEnvelope(id: claim)
                 } catch {
                     log.error("insertMessage (sync): \(error.localizedDescription)")
                 }
@@ -850,7 +858,10 @@ public struct EnvelopeProcessor: @unchecked Sendable {
                 replyTo: quote, attachments: attachments,
                 senderAccount: groupId == nil ? nil : attestedAccount
             )
-            if inserted { saveLinkPreview(text, messageId: envelopeId) }
+            if inserted {
+                saveLinkPreview(text, messageId: envelopeId)
+                try storage.messages.claimEnvelope(id: claim)
+            }
             var effects = EnvelopeSideEffects()
             if inserted {
                 // Receipt goes to the author; the caller adds the group context.
@@ -871,7 +882,14 @@ public struct EnvelopeProcessor: @unchecked Sendable {
         case .reaction(let reaction):
             let conversationId = try chatConversation()
             // A sync copy is our own reaction from another device: store it as ours
-            // and don't notify.
+            // and don't notify. One that's older than the last applied (it took
+            // the slower of two routes) changes nothing.
+            guard try storage.messages.isNewestChange(
+                key: "reaction|\(attestedAccount)|\(conversationId)|\(reaction.targetTimestamp)",
+                changedAt: reaction.timestamp
+            ) else {
+                return ProcessedEnvelope(outcome: .duplicate, peerAccount: attestedAccount, conversationId: conversationId)
+            }
             try storage.messages.setReaction(
                 conversationId: conversationId, targetTimestamp: reaction.targetTimestamp,
                 author: attestedAccount, isOutgoing: isSyncMessage,
@@ -929,6 +947,9 @@ public struct EnvelopeProcessor: @unchecked Sendable {
                   let targetId = targetAuthoredBySender(timestamp: edit.targetTimestamp, conversationId: conversationId) else {
                 log.warning("ignoring edit for a message the sender didn't write")
                 return ProcessedEnvelope(outcome: .ignored, peerAccount: attestedAccount, conversationId: conversationId)
+            }
+            guard try storage.messages.isNewestChange(key: "edit|\(attestedAccount)|\(targetId)", changedAt: edit.timestamp) else {
+                return ProcessedEnvelope(outcome: .duplicate, peerAccount: attestedAccount, conversationId: conversationId)
             }
             try storage.messages.editMessage(id: targetId, newBody: edit.newBody)
             var result = ProcessedEnvelope(outcome: .applied, peerAccount: attestedAccount, conversationId: conversationId)

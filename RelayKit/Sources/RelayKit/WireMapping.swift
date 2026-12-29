@@ -6,6 +6,7 @@
 //
 
 import CryptoCore
+import CryptoKit
 import Foundation
 
 extension MessageKind {
@@ -42,6 +43,19 @@ public struct IncomingEnvelope: Sendable, Equatable {
     public init?(serializedEnvelope data: Data) {
         guard let proto = try? Relay_V1_Envelope(serializedBytes: data) else { return nil }
         self.init(proto)
+    }
+
+    /// A sealed-sender message that came straight from the sender's phone
+    /// (docs/NEARBY.md). `id` is worked out from the message itself, so the
+    /// sender can't choose it and the same message twice is a duplicate.
+    public init(nearbySealed data: Data, receivedAt: Date = Date()) {
+        id = "nearby-" + SHA256.hash(data: data).prefix(16).map { String(format: "%02x", $0) }.joined()
+        senderAccount = ""
+        senderDevice = 0
+        message = SecureMessage(kind: .message, data: data)
+        clientTimestamp = 0
+        serverTimestamp = Int64(receivedAt.timeIntervalSince1970 * 1000)
+        ephemeral = false
     }
 
     init?(_ proto: Relay_V1_Envelope) {

@@ -295,6 +295,10 @@ message EditMessage {
   int64 target_timestamp = 1;
   // Replacement body text.
   string new_body = 2;
+  // Sender's clock when the edit was made, so an older edit that arrives late
+  // (sent through the relay while a newer one went over Bluetooth) can't undo
+  // a newer one. 0 from older clients, whose edits apply in arrival order.
+  int64 timestamp = 3;
 }
 
 // A poll sent in a conversation. Recipients cast votes via PollVote messages;

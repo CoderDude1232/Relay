@@ -121,6 +121,18 @@ public enum RelayTunnel {
         data + Data(count: paddedLength(data.count) - data.count)
     }
 
+    /// Bytes a sealed request adds to its padded contents: the header, the
+    /// X-Wing encapsulated key and the AES-GCM tag.
+    static let sealedRequestOverhead = 7 + 1120 + 16
+
+    /// Whether `message` has the exact shape of a request `seal` made, with
+    /// contents of at most `maxPlaintext` padded bytes. That's all a phone
+    /// passing one on for someone else can check: it can't open it.
+    static func isSealedRequest(_ message: Data, maxPlaintext: Int) -> Bool {
+        let padded = message.count - sealedRequestOverhead
+        return padded > 0 && padded <= maxPlaintext && paddedLength(padded) == padded && message.prefix(header.count) == header
+    }
+
     /// Encrypts and decrypts WebSocket frames after the opening exchange: one
     /// key per direction, a 96-bit big-endian counter nonce from zero, and a
     /// 4-byte length before the padded frame.

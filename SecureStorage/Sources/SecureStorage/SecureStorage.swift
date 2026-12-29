@@ -15,6 +15,7 @@ public final class SecureStore {
     public let signalStore: SQLCipherSignalStore
     public let messages: MessageStore
     public let debugLog: DebugLogStore
+    public let deliveryQueue: DeliveryQueue
 
     /// Opens or creates the encrypted database at `path`.
     ///
@@ -30,6 +31,7 @@ public final class SecureStore {
         self.signalStore = SQLCipherSignalStore(database: database, credentials: credentials)
         self.messages = MessageStore(database: database)
         self.debugLog = DebugLogStore(database: database)
+        self.deliveryQueue = DeliveryQueue(database: database)
     }
 
     /// Production initializer, keyed entirely from the Keychain store.
