@@ -2105,6 +2105,12 @@ private struct ConversationRow: View {
                     }
                     if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 6) }
                     HStack(spacing: 5) {
+                        if !conversation.isGroup, service.nearby.linkedPeople.contains(conversation.peerAccount) {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                                .font(.caption2)
+                                .foregroundStyle(.tint)
+                                .accessibilityLabel("Using Bluetooth")
+                        }
                         if isMuted {
                             Image(systemName: "bell.slash.fill")
                                 .font(.caption2)

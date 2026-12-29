@@ -185,7 +185,7 @@ final class MessagingService {
     /// warning instead of an endless spinner.
     private(set) var relayUnreachable = false
     @ObservationIgnored private var connectingSince: Date?
-    @ObservationIgnored private var hasNetwork = true
+    @ObservationIgnored var hasNetwork = true
     private(set) var authenticationExpired = false
     /// Per-conversation so the chat list can show typing for chats that aren't open.
     private(set) var typingConversations: Set<String> = []
@@ -206,15 +206,15 @@ final class MessagingService {
 
     let storage: SecureStore
     private let keychain: KeychainSecureStore
-    private let engine: CryptoEngine
-    private let processor: EnvelopeProcessor
-    private let api: RelayAPIClient
+    let engine: CryptoEngine
+    let processor: EnvelopeProcessor
+    let api: RelayAPIClient
     /// Anonymous send tokens for sealed sends, rings and sealed fetches.
     private let sendTokens: SendTokenPool
     private let maintainer = PreKeyMaintainer()
     let attachmentStore = AttachmentBlobStore(appGroupId: AppModel.appGroupId)
     private let allocator: KVPreKeyIdAllocator
-    private var socket: RelayWebSocket?
+    var socket: RelayWebSocket?
     private var connectionTask: Task<Void, Never>?
     /// HTTP/3 queue polling for when the WebSocket can't connect (congested
     /// networks). The WebSocket stays the primary path.
@@ -222,10 +222,10 @@ final class MessagingService {
     /// Whether the WebSocket is up and draining; gates the poll fallback. Not the
     /// same as `connectionState`, which goes `.connected` once the server is
     /// reachable over QUIC, even without the TCP socket.
-    private var socketLive = false
+    var socketLive = false
     private var expireTask: Task<Void, Never>?
     private var typingResetTasks: [String: Task<Void, Never>] = [:]
-    private let log = RelayLog("messaging")
+    let log = RelayLog("messaging")
     /// Every safety-number decision, with the reason, for the debug log.
     let safetyLog = RelayLog("safety")
 
@@ -246,13 +246,22 @@ final class MessagingService {
     private(set) var blockedSafetyWarningConversationId: String?
     private var pathMonitor: NWPathMonitor?
     private(set) var isOnWifi: Bool = true
+    /// Bluetooth messaging (Nearby/, docs/NEARBY.md).
+    @ObservationIgnored private(set) lazy var nearby = NearbyService(service: self)
+    @ObservationIgnored private var keysSettledAt: [String: Date] = [:]
+    @ObservationIgnored var lastPeopleSummary = ""
+    /// Queue entries being sent right now, and people whose queue is being
+    /// worked through (Nearby/MessagingService+Delivery.swift).
+    @ObservationIgnored var deliveriesInFlight: Set<String> = []
+    @ObservationIgnored var peersBeingSent: Set<String> = []
+    @ObservationIgnored var peersToSendAgain: Set<String> = []
     /// iOS Low Data Mode is on for the current network.
     private(set) var isLowDataMode = false
 
     // MARK: Sealed sender
     /// This device's cached sealed-sender delivery certificate and its expiry
     /// (ms). Refreshed a day before it lapses.
-    private var cachedSenderCert: (data: Data, expiresAt: Int64)?
+    var cachedSenderCert: SavedCertificate?
     /// Per-account sealed-sender access keys, captured when we fetch prekey
     /// bundles. Needed to address a recipient on the unauthenticated path.
     private var peerAccessKeys: [String: Data] = [:]
@@ -600,6 +609,8 @@ final class MessagingService {
             Task { [weak self] in try? await self?.api.refreshFallbackHosts() }
         }
         startPathMonitor()
+        // Only while Relay is on screen; a push can start it in the background.
+        if UIApplication.shared.applicationState != .background { nearby.start() }
         // Housekeeping once per start: dedup claims, orphaned files, and
         // App Group files written before they were sealed.
         try? storage.messages.pruneProcessedEnvelopes()
@@ -667,6 +678,7 @@ final class MessagingService {
                 self.isOnWifi = wifi
                 self.isLowDataMode = constrained
                 self.hasNetwork = online
+                self.nearby.pathChanged(online: online)
                 // A different network may not block the relay: start over.
                 self.connectingSince = nil
                 if !online { self.relayUnreachable = false }
@@ -678,10 +690,11 @@ final class MessagingService {
 
     /// Set by stop(), cleared by start(): envelopes already chained when the
     /// app stops are left for the relay to deliver again.
-    private var isStopped = false
+    var isStopped = false
 
     func stop() {
         isStopped = true
+        nearby.stop()
         connectionTask?.cancel()
         connectionTask = nil
         pollTask?.cancel()
@@ -729,6 +742,8 @@ final class MessagingService {
         Task { await syncProfilesAfterConnecting() }
         Task { await resendPendingSends() }
         Task { await resendWaitingSends() }
+        sendEverythingQueued()
+        Task { await settleChangedKeys() }
         startWaitingChecks()
         onConnected?()
     }
@@ -750,7 +765,7 @@ final class MessagingService {
     }
 
     /// The reconnect back-off's sleep; cut short when the network comes back.
-    private var backoffSleep: Task<Void, Never>?
+    var backoffSleep: Task<Void, Never>?
 
     private func runConnectionLoop() async {
         var backoffSeconds = 1.0
@@ -918,7 +933,7 @@ final class MessagingService {
 
     /// Tail of the envelope-processing chain. The WebSocket and poll loops can
     /// overlap; chaining keeps decrypts (and ratchet advances) strictly serial.
-    private var envelopeChain: Task<Void, Never>?
+    var envelopeChain: Task<Void, Never>?
 
     /// Waits (up to `timeout`) for the envelope being processed, if any. The
     /// processor holds a file lock in the shared container while it works, and
@@ -998,7 +1013,7 @@ final class MessagingService {
     /// `live`: arrived while Relay was already open, rather than drained from
     /// the queue on opening. Only live messages get the in-app banner, sound
     /// and haptic; queued ones were already announced by their push.
-    private func applyProcessed(_ result: ProcessedEnvelope, outerSender: String, live: Bool = false) async {
+    func applyProcessed(_ result: ProcessedEnvelope, outerSender: String, live: Bool = false) async {
         // A cached page could show an edited, unsent or expired message for a
         // moment; anything arriving for a chat drops its page.
         if let conversationId = result.conversationId, conversationId != activeConversationId {
@@ -1668,6 +1683,25 @@ final class MessagingService {
                     throw GroupError.notFound
                 }
                 Task { await sendMyProfileIfNeeded(toPeer: peer) }
+                if attachments.isEmpty {
+                    // Kept until it's gone, over whichever route works.
+                    markSendPending(messageId, false)
+                    if try await deliverText(try content.serializedData(), messageId: messageId, toPeer: peer, timestamp: timestamp) {
+                        clearWaiting(messageId)
+                        donateInteraction(peerAccount: peer, conversationId: conversationId)
+                    } else if waitingSends().contains(where: { $0.id == messageId }) {
+                        // Already waiting for them to sign in, which has its
+                        // own, longer limit.
+                        try storage.deliveryQueue.remove(id: messageId)
+                        try storage.messages.updateStatus(messageId: messageId, status: .waiting)
+                        refreshActiveMessages(ifShowing: conversationId)
+                        return
+                    }
+                    await sendSyncToOwnDevices(content: content, peer: peer, timestamp: timestamp)
+                    refreshConversations()
+                    refreshActiveMessages(ifShowing: conversationId)
+                    return
+                }
                 try await sendContent(try content.serializedData(), toPeer: peer, clientTimestamp: timestamp)
                 try storage.messages.updateStatus(messageId: messageId, status: .sent)
                 markSendPending(messageId, false)
@@ -1675,7 +1709,17 @@ final class MessagingService {
                 donateInteraction(peerAccount: peer, conversationId: conversationId)
                 await sendSyncToOwnDevices(content: content, peer: peer, timestamp: timestamp)
             }
-        } catch let error where Self.isRecipientSignedOut(error) && group(for: conversationId) == nil {
+        } catch {
+            noteSendFailed(error, messageId: messageId, conversationId: conversationId)
+        }
+        refreshConversations()
+        refreshActiveMessages(ifShowing: conversationId)
+    }
+
+    /// Shows why a message didn't go, and arranges another try if one could help.
+    func noteSendFailed(_ error: Error, messageId: String, conversationId: String) {
+        let isGroup = group(for: conversationId) != nil
+        if !isGroup, Self.isRecipientSignedOut(error) {
             // Nobody to encrypt for: hold it here until they sign in.
             log.info("send held: recipient has no device signed in")
             try? storage.messages.updateStatus(messageId: messageId, status: .waiting)
@@ -1685,41 +1729,41 @@ final class MessagingService {
                 // Their old devices are gone; fetch fresh ones next time.
                 try? storeKnownDevices([], ofPeer: peer)
             }
-        } catch let error as SafetyNumberChangedError where waitingSends().contains(where: { $0.id == messageId }) {
+            return
+        }
+        if let changed = error as? SafetyNumberChangedError, waitingSends().contains(where: { $0.id == messageId }) {
             // They've signed in again with a new key the directory hasn't
             // confirmed yet (it does within minutes) or that needs accepting:
             // keep holding it. It goes once the key is confirmed or accepted.
             log.info("held send: their new key isn't confirmed yet")
             try? storage.messages.updateStatus(messageId: messageId, status: .waiting)
             markSendPending(messageId, false)
-            noteBlockedSafetyWarning(peer: error.peer)
-        } catch {
-            log.error("send failed: \(error)")
-            try? storage.messages.updateStatus(messageId: messageId, status: .failed)
-            if !Self.isTransientSendError(error) { clearWaiting(messageId) }
-            if Self.isTransientSendError(error) {
-                // Resent by itself once the connection is back; Retry still works.
-                Task {
-                    try? await Task.sleep(for: .seconds(15))
-                    await self.resendPendingSends()
-                }
-            } else {
-                markSendPending(messageId, false)
-            }
-            if group(for: conversationId) != nil {
-                // A group send stops at a member whose key changed; the group
-                // thread names them (groupMembersWithChangedSafetyNumbers).
-                let changed = groupMembersWithChangedSafetyNumbers(conversationId)
-                if !changed.isEmpty {
-                    safetyLog.notice("showing group safety number warning for \(changed.map { DebugLog.shared.tag(peer: $0) }.joined(separator: ","))")
-                    blockedSafetyWarningConversationId = conversationId
-                }
-            } else if let safetyError = error as? SafetyNumberChangedError {
-                noteBlockedSafetyWarning(peer: safetyError.peer)
-            }
+            noteBlockedSafetyWarning(peer: changed.peer)
+            return
         }
-        refreshConversations()
-        refreshActiveMessages(ifShowing: conversationId)
+        log.error("send failed: \(error)")
+        try? storage.messages.updateStatus(messageId: messageId, status: .failed)
+        if !Self.isTransientSendError(error) { clearWaiting(messageId) }
+        if Self.isTransientSendError(error) {
+            // Resent by itself once the connection is back; Retry still works.
+            Task {
+                try? await Task.sleep(for: .seconds(15))
+                await self.resendPendingSends()
+            }
+        } else {
+            markSendPending(messageId, false)
+        }
+        if isGroup {
+            // A group send stops at a member whose key changed; the group
+            // thread names them (groupMembersWithChangedSafetyNumbers).
+            let changed = groupMembersWithChangedSafetyNumbers(conversationId)
+            if !changed.isEmpty {
+                safetyLog.notice("showing group safety number warning for \(changed.map { DebugLog.shared.tag(peer: $0) }.joined(separator: ","))")
+                blockedSafetyWarningConversationId = conversationId
+            }
+        } else if let safetyError = error as? SafetyNumberChangedError {
+            noteBlockedSafetyWarning(peer: safetyError.peer)
+        }
     }
 
     // MARK: Waiting for the recipient to sign in
@@ -1769,14 +1813,14 @@ final class MessagingService {
                                   [.text(Self.waitingSendsKey), .blob(data)])
     }
 
-    private func markWaiting(_ messageId: String, peer: String) {
+    func markWaiting(_ messageId: String, peer: String) {
         var list = waitingSends()
         guard !list.contains(where: { $0.id == messageId }) else { return }
         list.append(WaitingSend(id: messageId, peer: peer, since: Int64(Date().timeIntervalSince1970 * 1000)))
         saveWaitingSends(list)
     }
 
-    private func clearWaiting(_ messageId: String) {
+    func clearWaiting(_ messageId: String) {
         let list = waitingSends()
         guard list.contains(where: { $0.id == messageId }) else { return }
         saveWaitingSends(list.filter { $0.id != messageId })
@@ -1872,7 +1916,7 @@ final class MessagingService {
         return (try? JSONDecoder().decode([String].self, from: data)) ?? []
     }
 
-    private func markSendPending(_ messageId: String, _ pending: Bool) {
+    func markSendPending(_ messageId: String, _ pending: Bool) {
         var ids = pendingSendIds().filter { $0 != messageId }
         if pending { ids.append(messageId) }
         guard let data = try? JSONEncoder().encode(Array(ids.suffix(200))) else { return }
@@ -1881,7 +1925,7 @@ final class MessagingService {
     }
 
     /// Worth trying again by itself: the network or relay, not the message.
-    private static func isTransientSendError(_ error: Error) -> Bool {
+    static func isTransientSendError(_ error: Error) -> Bool {
         switch error {
         case is SafetyNumberChangedError, is MessagingError, is GroupError: return false
         case RelayAPIError.http(let status, _): return status == 408 || status >= 500
@@ -1917,9 +1961,13 @@ final class MessagingService {
     }
 
     /// Fails sends interrupted by the app being killed, so they offer Retry.
+    /// Texts in the delivery queue go by themselves instead.
     private func failInterruptedSends() {
         try? storage.database.run(
-            "UPDATE messages SET status = ? WHERE is_outgoing = 1 AND status = ?",
+            """
+            UPDATE messages SET status = ? WHERE is_outgoing = 1 AND status = ?
+               AND id NOT IN (SELECT message_id FROM delivery_queue WHERE message_id IS NOT NULL)
+            """,
             [.text(MessageStatus.failed.rawValue), .text(MessageStatus.sending.rawValue)]
         )
     }
@@ -2017,8 +2065,13 @@ final class MessagingService {
     ) async {
         var sync = content
         sync.syncRecipient = peer
-        guard let data = try? sync.serializedData(),
-              let padded = try? ContentPadding.pad(data) else { return }
+        guard let data = try? sync.serializedData() else { return }
+        await deliver(DeliveryQueue.Item(peer: credentials.accountId, kind: .sync, content: data, clientTimestamp: timestamp))
+    }
+
+    /// Sends a sync copy, or throws if it couldn't go now.
+    func sendSyncCopy(_ data: Data, timestamp: Int64) async throws {
+        let padded = try ContentPadding.pad(data)
 
         // Fetched fresh every few minutes to catch newly linked devices (a
         // sealed send can't tell us about them), not before every copy.
@@ -2033,7 +2086,7 @@ final class MessagingService {
                 .filter { $0.id != credentials.deviceId && !($0.mailboxId ?? "").isEmpty }
         } catch {
             log.warning("self-sync: resolve own devices failed: \(error)")
-            return
+            throw error
         }
         guard !devices.isEmpty else {
             log.debug("self-sync: no other own devices to sync to")
@@ -2056,6 +2109,7 @@ final class MessagingService {
             log.debug("self-sync: sent to \(devices.count) own device(s), outcome \(String(describing: outcome))")
         } catch {
             log.warning("self-sync: send failed: \(error)")
+            throw error
         }
     }
 
@@ -2868,7 +2922,7 @@ final class MessagingService {
         refreshActiveMessages(ifShowing: conversationId)
     }
 
-    private func groupForConversation(_ conversationId: String) throws -> StoredGroup? {
+    func groupForConversation(_ conversationId: String) throws -> StoredGroup? {
         guard let groupId = try storage.database.query(
             "SELECT group_id FROM conversations WHERE id = ?", [.text(conversationId)]
         ).first?.first?.string else { return nil }
@@ -4605,27 +4659,21 @@ final class MessagingService {
             content.receipt.type = type
             content.receipt.messageTimestamps = batch
             if let groupId { content.groupID = groupId }
-            do {
-                try await self.sendContent(
-                    try content.serializedData(),
-                    toPeer: account,
-                    clientTimestamp: Int64(Date().timeIntervalSince1970 * 1000),
-                    silent: true
-                )
-            } catch {
-                self.log.warning("receipt send failed: \(error)")
-            }
+            guard let data = try? content.serializedData() else { return }
+            await self.deliver(DeliveryQueue.Item(peer: account, kind: .receipt, content: data,
+                                                  clientTimestamp: Int64(Date().timeIntervalSince1970 * 1000)))
         }
     }
 
     /// On a device mismatch, re-fetches bundles and retries once.
-    private func sendContent(
+    func sendContent(
         _ plaintext: Data,
         toPeer account: String,
         clientTimestamp: Int64,
         ephemeral: Bool = false,
         silent: Bool = false,
-        wake: Bool = true
+        wake: Bool = true,
+        skipping: UInt32? = nil
     ) async throws {
         // `wake: false` only skips the push: still queued reliably and still
         // identity-checked. `silent` (receipts) is best effort and skips both.
@@ -4654,7 +4702,8 @@ final class MessagingService {
             }
             try await sendContentSealed(
                 payloadPlaintext, toPeer: account,
-                clientTimestamp: clientTimestamp, ephemeral: ephemeral, silent: silent, noPush: noPush
+                clientTimestamp: clientTimestamp, ephemeral: ephemeral, silent: silent, noPush: noPush,
+                skipping: skipping
             )
             return
         }
@@ -4722,7 +4771,8 @@ final class MessagingService {
         clientTimestamp: Int64,
         ephemeral: Bool,
         silent: Bool = false,
-        noPush: Bool = false
+        noPush: Bool = false,
+        skipping: UInt32? = nil
     ) async throws {
         let certificate = try await senderCertificate()
         if knownAccessKey(account) == nil {
@@ -4734,7 +4784,8 @@ final class MessagingService {
 
         // A 403 usually means a rotated mailbox or access key: refresh once and
         // retry only the failed devices.
-        let devices = try await knownMailboxDevices(ofPeer: account)
+        // `skipping`: a device that already has it, over Bluetooth.
+        let devices = try await knownMailboxDevices(ofPeer: account).filter { $0.id != skipping }
         var failed = try await sealedSendPass(
             plaintext, toPeer: account, devices: devices, certificate: certificate,
             clientTimestamp: clientTimestamp, ephemeral: ephemeral, silent: silent, noPush: noPush
@@ -5315,15 +5366,21 @@ final class MessagingService {
     /// Call after a username change: the certificate carries the username.
     func invalidateSenderCertificate() {
         cachedSenderCert = nil
+        saveSenderCertificate(nil)
     }
 
     private func senderCertificate() async throws -> Data {
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        if let cert = cachedSenderCert, cert.expiresAt - nowMs > 86_400_000 {
-            return cert.data
+        // Renewed daily, though it lasts a week, so a phone that loses its
+        // connection can go on texting over Bluetooth for days.
+        if let saved = savedSenderCertificate() {
+            if saved.renewAfter > Date() { return saved.data }
+            // Still good: use it if a new one can't be had right now.
+            guard nearby.hasServer, let fetched = try? await api.deliveryCertificate() else { return saved.data }
+            saveSenderCertificate(fetched)
+            return fetched.certificate
         }
         let fetched = try await api.deliveryCertificate()
-        cachedSenderCert = (fetched.certificate, fetched.expiresAt)
+        saveSenderCertificate(fetched)
         return fetched.certificate
     }
 
@@ -5562,6 +5619,8 @@ final class MessagingService {
         }
         blockedAccounts.insert(account)
         saveBlockedAccounts()
+        try? storage.deliveryQueue.removeAll(for: account)
+        nearby.contactsChanged()
         refreshConversations()
         // A new profile key for everyone else, so they stop seeing updates.
         Task { await rotateMyProfileKey() }
@@ -5970,7 +6029,7 @@ final class MessagingService {
         throw safetyBlock(.newIdentity, peer: peer, detail: " on device \(address.deviceId)")
     }
 
-    private func requireAcknowledgedIdentity(forPeer peer: String) throws {
+    func requireAcknowledgedIdentity(forPeer peer: String) throws {
         if try isIdentityChangeAwaitingAcknowledgement(forPeer: peer) {
             throw safetyBlock(.notAccepted, peer: peer)
         }
@@ -6005,6 +6064,33 @@ final class MessagingService {
         if waitingSends().contains(where: { $0.peer == peer }) {
             Task { await self.resendWaitingSends(peer: peer, force: true) }
         }
+        identityAcknowledged(peer: peer)
+    }
+
+    /// A contact's changed key was accepted or confirmed: what was held for
+    /// them can go, and Bluetooth may be used with them again.
+    private func identityAcknowledged(peer: String) {
+        nearby.contactsChanged()
+        Task { await sendQueued(to: peer) }
+    }
+
+    /// Settles changed keys while there's a connection, for the most recent
+    /// chats: drops keys of devices they no longer have, and asks the directory
+    /// about the new one. The same checks opening the chat makes. Without this,
+    /// a contact who signed in again can't be texted over Bluetooth until
+    /// their chat has been open online. Nothing is accepted that the directory
+    /// doesn't confirm.
+    private func settleChangedKeys() async {
+        let peers = conversations.filter { !$0.isGroup && !$0.isRequest && !isBlocked($0.peerAccount) }
+            .prefix(30).map(\.peerAccount)
+            .filter { $0 != credentials.accountId && $0 != noteToSelfAccount && !isRelayOfficial($0) }
+            .filter { hasUnacknowledgedSafetyNumberChange($0) }
+        for peer in peers.prefix(10) where Date().timeIntervalSince(keysSettledAt[peer] ?? .distantPast) > 3600 {
+            guard !isStopped, nearby.hasServer else { return }
+            keysSettledAt[peer] = Date()
+            await refreshPeerIdentitiesIfConflicting(peer: peer)
+            await refreshTransparency(peer: peer)
+        }
     }
 
     /// The key directory just confirmed `key` as `peer`'s published key. If
@@ -6023,6 +6109,7 @@ final class MessagingService {
             else { return false }
             try acknowledgeIdentities(current, forPeer: peer)
             safetyLog.notice("change accepted automatically, directory confirmed it: \(safetyNumberSummary(peer: peer))")
+            identityAcknowledged(peer: peer)
             return true
         } catch {
             log.error("directory acknowledgement failed: \(error)")
@@ -6043,7 +6130,7 @@ final class MessagingService {
         try IdentityAcknowledgement.acknowledged(forPeer: peer, storage: storage)
     }
 
-    private func noteBlockedSafetyWarning(peer: String) {
+    func noteBlockedSafetyWarning(peer: String) {
         safetyLog.notice("showing safety number warning for \(DebugLog.shared.tag(peer: peer))")
         guard let conversationId = try? storage.messages.conversation(withPeer: peer, username: nil) else { return }
         blockedSafetyWarningConversationId = conversationId
@@ -6075,8 +6162,12 @@ final class MessagingService {
         }
         guard let data = try? content.serializedData() else { return }
         for recipient in recipients {
+            guard ephemeral else {
+                await deliver(DeliveryQueue.Item(peer: recipient, kind: .control, content: data, clientTimestamp: timestamp))
+                continue
+            }
             do {
-                try await sendContent(data, toPeer: recipient, clientTimestamp: timestamp, ephemeral: ephemeral)
+                try await sendContent(data, toPeer: recipient, clientTimestamp: timestamp, ephemeral: true)
             } catch {
                 log.debug("control send skipped: \(error)")
             }
@@ -6197,6 +6288,7 @@ final class MessagingService {
             var content = Relay_Content_Content()
             content.edit.targetTimestamp = message.timestamp
             content.edit.newBody = newBody
+            content.edit.timestamp = now
             await sendToConversation(content, conversationId: conversationId, timestamp: now)
         }
     }
@@ -6381,7 +6473,7 @@ final class MessagingService {
     /// message, or the relay could strip keys to undo the layer.
     nonisolated struct EnvelopeKeyMissing: Error {}
 
-    private struct PeerEnvelopeKeys: Codable {
+    struct PeerEnvelopeKeys: Codable {
         struct Key: Codable { let keyId: UInt32; let publicKey: Data }
         var fetchedAt: Date
         var keys: [UInt32: Key]
@@ -6420,7 +6512,7 @@ final class MessagingService {
         return sealed
     }
 
-    private func peerEnvelopeKeys(_ account: String) -> PeerEnvelopeKeys? {
+    func peerEnvelopeKeys(_ account: String) -> PeerEnvelopeKeys? {
         guard let data = (try? storage.database.query(
             "SELECT value FROM kv WHERE key = ?", [.text("peer-envkeys:\(account)")]
         ).first?.first?.data) ?? nil else { return nil }
@@ -6476,20 +6568,20 @@ final class MessagingService {
         }
     }
 
-    private struct PeerDevice: Codable {
+    struct PeerDevice: Codable {
         let id: UInt32
         let mailboxId: String?
         let registrationId: UInt32
     }
 
-    private func knownDevices(ofPeer account: String) -> [PeerDevice] {
+    func knownDevices(ofPeer account: String) -> [PeerDevice] {
         guard let data = try? storage.database.query(
             "SELECT value FROM kv WHERE key = ?", [.text("peer-devices:\(account)")]
         ).first?.first?.data else { return [] }
         return (try? JSONDecoder().decode([PeerDevice].self, from: data)) ?? []
     }
 
-    private func storeKnownDevices(_ devices: [PeerDevice], ofPeer account: String) throws {
+    func storeKnownDevices(_ devices: [PeerDevice], ofPeer account: String) throws {
         try storage.database.run(
             "INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
             [.text("peer-devices:\(account)"), .blob(try JSONEncoder().encode(devices))]
@@ -6647,7 +6739,7 @@ final class MessagingService {
 
     // MARK: - View state refresh
 
-    private func peerAccount(for conversationId: String) throws -> String? {
+    func peerAccount(for conversationId: String) throws -> String? {
         try storage.database.query(
             "SELECT peer_account FROM conversations WHERE id = ?", [.text(conversationId)]
         ).first?.first?.string

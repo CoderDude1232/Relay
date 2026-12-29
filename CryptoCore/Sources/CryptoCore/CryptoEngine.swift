@@ -73,6 +73,13 @@ public final class CryptoEngine {
         return (try? identity.publicKey.verifySignature(message: message, signature: signature)) == true
     }
 
+    /// The secret our identity key and another account's agree on: only the
+    /// two of them can work it out. Bluetooth messaging (docs/NEARBY.md) uses
+    /// it, through a KDF, to recognise a contact's phone.
+    public func identityAgreement(with theirIdentityKey: Data) throws -> Data {
+        Data(try store.identityKeyPair(context: context).privateKey.keyAgreement(with: PublicKey(theirIdentityKey)))
+    }
+
     /// The serialized public identity key. The private half never leaves the store.
     public func identityKey() throws -> Data {
         try store.identityKeyPair(context: context).identityKey.serialize()

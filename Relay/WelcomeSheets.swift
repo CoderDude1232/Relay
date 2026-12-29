@@ -15,7 +15,7 @@ import UserNotifications
 
 enum WhatsNew {
     /// Bump when the highlights below change.
-    static let version = 1
+    static let version = 2
     private static let seenKey = "relay.whatsNewSeen"
 
     struct Item: Identifiable {
@@ -26,6 +26,8 @@ enum WhatsNew {
     }
 
     static let items: [Item] = [
+        Item(symbol: "dot.radiowaves.left.and.right", title: "Text Without Signal",
+             detail: "With no signal, Relay uses Bluetooth to text people you chat with nearby, end-to-end encrypted as always. Works while Relay is open on both phones; turn it off in Privacy settings."),
         Item(symbol: "mic.fill", title: "Hold to Record",
              detail: "Hold the microphone to record, slide left to cancel or up to keep going, and listen back before sending."),
         Item(symbol: "eye.slash", title: "Spoilers",

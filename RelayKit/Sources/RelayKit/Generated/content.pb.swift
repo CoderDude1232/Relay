@@ -932,6 +932,11 @@ public nonisolated struct Relay_Content_EditMessage: Sendable {
   /// Replacement body text.
   public var newBody: String = String()
 
+  /// Sender's clock when the edit was made, so an older edit that arrives late
+  /// (sent through the relay while a newer one went over Bluetooth) can't undo
+  /// a newer one. 0 from older clients, whose edits apply in arrival order.
+  public var timestamp: Int64 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -2255,7 +2260,7 @@ nonisolated extension Relay_Content_CallMessage.TypeEnum: SwiftProtobuf._ProtoNa
 
 nonisolated extension Relay_Content_EditMessage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".EditMessage"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}target_timestamp\0\u{3}new_body\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}target_timestamp\0\u{3}new_body\0\u{1}timestamp\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2265,6 +2270,7 @@ nonisolated extension Relay_Content_EditMessage: SwiftProtobuf.Message, SwiftPro
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularInt64Field(value: &self.targetTimestamp) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.newBody) }()
+      case 3: try { try decoder.decodeSingularInt64Field(value: &self.timestamp) }()
       default: break
       }
     }
@@ -2277,12 +2283,16 @@ nonisolated extension Relay_Content_EditMessage: SwiftProtobuf.Message, SwiftPro
     if !self.newBody.isEmpty {
       try visitor.visitSingularStringField(value: self.newBody, fieldNumber: 2)
     }
+    if self.timestamp != 0 {
+      try visitor.visitSingularInt64Field(value: self.timestamp, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Relay_Content_EditMessage, rhs: Relay_Content_EditMessage) -> Bool {
     if lhs.targetTimestamp != rhs.targetTimestamp {return false}
     if lhs.newBody != rhs.newBody {return false}
+    if lhs.timestamp != rhs.timestamp {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

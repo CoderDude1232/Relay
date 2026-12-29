@@ -47,7 +47,7 @@ struct DebugLogStoreTests {
 
         try Schema.migrate(db)
 
-        #expect(try Schema.userVersion(db) == 29)
+        #expect(try Schema.userVersion(db) == 30)
         let profile = try #require(try db.query(
             "SELECT display_name, phone, email FROM profiles WHERE account_id = 'peer';"
         ).first)

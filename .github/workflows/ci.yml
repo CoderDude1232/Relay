@@ -93,9 +93,9 @@ jobs:
       - name: Test SecureStorage
         working-directory: SecureStorage
         run: xcodebuild test -scheme SecureStorage -destination "$SIMULATOR" -quiet
-      - name: Build RelayCore
+      - name: Test RelayCore
         working-directory: RelayCore
-        run: xcodebuild build -scheme RelayCore -destination "$SIMULATOR" -quiet
+        run: xcodebuild test -scheme RelayCore -destination "$SIMULATOR" -quiet
       - name: Build app
         # Simulator build without signing: catches compile errors in the app
         # and its extensions. The app targets Xcode 27; older compilers time

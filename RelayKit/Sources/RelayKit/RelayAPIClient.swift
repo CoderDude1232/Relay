@@ -1459,17 +1459,36 @@ public struct RelayAPIClient: Sendable {
         outer.assumesHTTP3Capable = request.assumesHTTP3Capable
         outer.setValue("message/ohttp-req", forHTTPHeaderField: "Content-Type")
         outer.httpBody = message
-        let (data, response) = try await route(outer, on: session, primary: primary)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await route(outer, on: session, primary: primary)
+        } catch {
+            if (error as? URLError)?.code != .cancelled { ServerContact.shared.noteFailure() }
+            throw error
+        }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw RelayAPIError.http(status: (response as? HTTPURLResponse)?.statusCode ?? 0, message: "")
         }
         let inner: RelayTunnel.Response
         do { inner = try pending.open(data) } catch { throw RelayAPIError.malformedResponse }
+        // Only the relay could have sealed this answer, so it was reached.
+        ServerContact.shared.noteAnswer()
         if inner.tooLarge { return try await sendDirect(request, on: session, primary: primary) }
         guard let answer = HTTPURLResponse(url: url, statusCode: inner.status, httpVersion: nil,
                                            headerFields: inner.headers)
         else { throw RelayAPIError.malformedResponse }
         return (inner.body, answer)
+    }
+
+    /// Asks the relay for the smallest possible answer, to see whether it can
+    /// be reached. Any answer will do; `ServerContact` notes it.
+    public func probe(timeout: TimeInterval = ServerReachability.probeTimeout) async -> Bool {
+        var request = makeRequest("GET", "v1/ping")
+        request.timeoutInterval = timeout
+        let started = Date()
+        _ = try? await fetch(request, on: anonymousSession)
+        return (ServerContact.shared.lastAnswer ?? .distantPast) >= started
     }
 
     /// Sends a request too big for the tunnel straight to the relay, if it may

@@ -95,6 +95,33 @@ Not yet verified: everything marked ☐ below.
 - ✅ Safari: tap "Open it" once on an invite page; the next invite page opens
   Relay by itself (iOS still asks "Open this page in Relay?").
 
+## Bluetooth (NEARBY.md)
+
+Two iPhones on this build with Bluetooth allowed and **Relay open on screen**.
+"No signal" means Airplane Mode with Bluetooth switched back on. A and B have
+chatted before. The simulator has no Bluetooth.
+
+- ☐ Update from the previous build: What's New explains Bluetooth, then iOS
+  asks. New account: the explanation comes after the notifications one.
+- ☐ A loses signal, B stays online, both in their chat: within about 30 s both
+  show "Using Bluetooth". Texts, replies, reactions, edits and unsends cross
+  both ways, show "Bluetooth" by the time and turn to delivered.
+- ☐ B signs out and in again (new key). A goes online with Relay open for a
+  moment, without opening the chat, then both lose signal: they still link. If
+  A hadn't gone online: "Safety number changed. Connect to check it".
+- ☐ Both lose signal: the same. A photo fails with Retry, and sends after
+  signal is back.
+- ☐ Signal back on A: no message appears twice, on either phone or on a linked
+  iPad; the label goes away after about 10 s.
+- ☐ Nobody nearby: "No connection. Texts will send later". Close and reopen
+  Relay, then restore signal: the text goes by itself, once.
+- ☐ Bluetooth Messaging off on either phone: no link; iOS shows no Bluetooth use.
+- ☐ Relay leaves the screen on either phone: the label goes away in seconds.
+- ☐ Blocked person, message request, Panic Mode chat, and a safety number change
+  not accepted: never "Using Bluetooth".
+- ☐ Range, an hour's battery use, and a crowded place (many phones). Not
+  measured yet.
+
 ## Regression sweep (after any transport or crypto change)
 - 1:1 send/reply/receipts, group send, photo send, push wake with the app
   closed, call both ways, sign out and back in.

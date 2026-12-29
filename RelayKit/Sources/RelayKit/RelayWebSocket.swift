@@ -258,6 +258,7 @@ public actor RelayWebSocket {
                 task.cancel(with: .protocolError, reason: nil)
                 return
             }
+            ServerContact.shared.noteAnswer()
             frames = cipher
             guard let frame = try? Relay_V1_ServerFrame(serializedBytes: data) else { continue }
 
@@ -296,6 +297,7 @@ public actor RelayWebSocket {
             let ok = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
                 task.sendPing { error in cont.resume(returning: error == nil) }
             }
+            if ok { ServerContact.shared.noteAnswer() }
             if !ok {
                 log.warning("websocket ping failed; forcing reconnect")
                 task.cancel(with: .goingAway, reason: nil)

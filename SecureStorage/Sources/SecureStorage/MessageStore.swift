@@ -6,6 +6,7 @@
 //  SQLCipher database and on screen.
 //
 
+import CryptoKit
 import Foundation
 
 public struct Conversation: Sendable, Equatable, Identifiable {
@@ -1589,11 +1590,73 @@ public final class MessageStore: @unchecked Sendable {
         ).isEmpty
     }
 
+    /// The claim for a text itself, as opposed to one envelope that carried
+    /// it. The same text can come over Bluetooth and through the relay, days
+    /// apart, by when it may have been edited, deleted or have expired here.
+    /// Only a hash is kept.
+    public func textClaim(sender: String, chat: String, timestamp: Int64) -> String {
+        let name = "text|\(sender)|\(chat)|\(timestamp)"
+        return "text-" + SHA256.hash(data: Data(name.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Whether an edit or reaction made at `changedAt` (the sender's clock) is
+    /// newer than the last one applied for `key`; if so, it becomes the last.
+    /// One with no time, from an older client, always applies.
+    public func isNewestChange(key: String, changedAt: Int64) throws -> Bool {
+        guard changedAt > 0 else { return true }
+        let hashed = SHA256.hash(data: Data(key.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        return try db.transaction {
+            let last = try db.query("SELECT changed_at FROM latest_changes WHERE key = ?", [.text(hashed)]).first?.first?.int64
+            if let last, last >= changedAt { return false }
+            let now = Int64(Date().timeIntervalSince1970 * 1000)
+            // A clock far ahead mustn't block every later change.
+            try db.run("INSERT OR REPLACE INTO latest_changes (key, changed_at, seen_at) VALUES (?, ?, ?)",
+                       [.text(hashed), .integer(min(changedAt, now + 60_000)), .integer(now)])
+            return true
+        }
+    }
+
+    /// The relay took a message; never undoes a receipt that beat its answer.
+    public func markSent(messageId: String) throws {
+        try db.run("UPDATE messages SET status = 'sent' WHERE id = ? AND status NOT IN ('delivered', 'read')", [.text(messageId)])
+    }
+
+    /// The other phone confirmed a message itself, over Bluetooth.
+    public func markDelivered(messageId: String) throws {
+        try db.run("""
+            UPDATE messages SET status = 'delivered', delivered_at = COALESCE(delivered_at, ?)
+             WHERE id = ? AND is_outgoing = 1 AND status <> 'read'
+            """, [.integer(Int64(Date().timeIntervalSince1970 * 1000)), .text(messageId)])
+    }
+
+    // MARK: - Bluetooth
+
+    /// Marks a message as having come or gone over Bluetooth.
+    public func markNearby(messageId: String) throws {
+        try db.run("INSERT OR IGNORE INTO nearby_messages (message_id) VALUES (?)", [.text(messageId)])
+    }
+
+    public func nearbyMessageIds() throws -> Set<String> {
+        Set(try db.query("SELECT message_id FROM nearby_messages").compactMap { $0.first?.string })
+    }
+
+    /// Our texts in a chat since `since` (ms) that the relay took but the
+    /// other phone hasn't confirmed, oldest first.
+    public func unconfirmedTexts(in conversationId: String, since: Int64) throws -> [String] {
+        try db.query("""
+            SELECT id FROM messages
+             WHERE conversation_id = ? AND is_outgoing = 1 AND deleted = 0 AND status = 'sent' AND timestamp >= ?
+               AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = messages.id)
+             ORDER BY timestamp
+            """, [.text(conversationId), .integer(since)]).compactMap { $0.first?.string }
+    }
+
     /// Forgets claims older than the relay could still deliver (it keeps queued
     /// envelopes 14 days), so the dedup table doesn't grow forever.
     public func pruneProcessedEnvelopes(olderThan age: TimeInterval = 30 * 24 * 3600) throws {
         let cutoff = Int64((Date().timeIntervalSince1970 - age) * 1000)
         try db.run("DELETE FROM processed_envelopes WHERE processed_at < ?", [.integer(cutoff)])
+        try db.run("DELETE FROM latest_changes WHERE seen_at < ?", [.integer(cutoff)])
     }
 
     /// Releases a claimed envelope id. Used for ephemeral content such as typing,

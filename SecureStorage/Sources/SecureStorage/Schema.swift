@@ -461,5 +461,49 @@ enum Schema {
                 """)
             try db.run("PRAGMA user_version = 29;")
         }
+        try step(db, to: 30) {
+            // What still has to be sent (DeliveryQueue.swift). A text leaves
+            // with its message: deleted, expired or unsent, it isn't sent.
+            try db.run("""
+                CREATE TABLE IF NOT EXISTS delivery_queue (
+                    seq              INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id               TEXT NOT NULL UNIQUE,
+                    peer             TEXT NOT NULL,
+                    kind             TEXT NOT NULL,
+                    message_id       TEXT,
+                    content          BLOB NOT NULL,
+                    client_timestamp INTEGER NOT NULL,
+                    skip_device      INTEGER,          -- got it over Bluetooth
+                    created_at       INTEGER NOT NULL  -- ms since 1970
+                );
+                """)
+            try db.run("CREATE INDEX IF NOT EXISTS delivery_queue_by_peer ON delivery_queue(peer, seq);")
+            try db.run("CREATE INDEX IF NOT EXISTS delivery_queue_by_message ON delivery_queue(message_id);")
+            try db.run("""
+                CREATE TRIGGER IF NOT EXISTS delivery_queue_on_delete AFTER DELETE ON messages
+                BEGIN DELETE FROM delivery_queue WHERE message_id = OLD.id; END;
+                """)
+            try db.run("""
+                CREATE TRIGGER IF NOT EXISTS delivery_queue_on_unsend AFTER UPDATE OF deleted ON messages
+                WHEN NEW.deleted = 1
+                BEGIN DELETE FROM delivery_queue WHERE message_id = NEW.id; END;
+                """)
+            // Messages that came or went over Bluetooth, for their label.
+            try db.run("CREATE TABLE IF NOT EXISTS nearby_messages (message_id TEXT PRIMARY KEY);")
+            try db.run("""
+                CREATE TRIGGER IF NOT EXISTS nearby_messages_on_delete AFTER DELETE ON messages
+                BEGIN DELETE FROM nearby_messages WHERE message_id = OLD.id; END;
+                """)
+            // The newest edit or reaction applied, by sender and message, so
+            // one that arrives late by another route can't undo it.
+            try db.run("""
+                CREATE TABLE IF NOT EXISTS latest_changes (
+                    key        TEXT PRIMARY KEY,
+                    changed_at INTEGER NOT NULL,       -- the sender's clock, ms
+                    seen_at    INTEGER NOT NULL
+                );
+                """)
+            try db.run("PRAGMA user_version = 30;")
+        }
     }
 }

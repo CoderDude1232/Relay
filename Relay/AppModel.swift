@@ -109,6 +109,8 @@ final class AppModel {
     /// What's New after an update; the notification explanation after sign-in.
     var showWhatsNew = false
     var showNotificationPrimer = false
+    /// The Bluetooth explanation for a new account (NearbyViews.swift).
+    var showNearbyPrimer = false
     /// The optional phone-number step, once, right after a new account.
     var showPhoneOnboarding = false
     /// The setup pages after a new account (SetupFlowView). Debug builds
@@ -348,6 +350,7 @@ final class AppModel {
 
         if case .ready(let service) = phase {
             service.start()  // no-op if the socket is already running
+            service.nearby.start()
             service.markActiveConversationReadOnForeground()
             Task { await Supporter.shared.sync() }
             Task { await service.ensureNoteToSelf() }
