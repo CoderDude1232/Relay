@@ -31,6 +31,8 @@ enum NearbyStatus: Equatable {
     case needsBluetooth
     /// No signal for so long that this phone's certificate has lapsed.
     case needsConnection
+    /// This person's safety number changed and it isn't settled yet.
+    case changedKey
 }
 
 @Observable
@@ -42,6 +44,9 @@ final class NearbyService: NearbyEngineDelegate {
     private(set) var linkedPeople: Set<String> = []
     private(set) var availability = NearbyAvailability.unknown
     private(set) var hasCertificate = true
+    /// The person in the open chat, if a changed safety number keeps them off
+    /// Bluetooth.
+    private(set) var changedKeyPeer: String?
     /// Messages that came or went over Bluetooth.
     private(set) var messageIds: Set<String> = []
 
@@ -60,6 +65,8 @@ final class NearbyService: NearbyEngineDelegate {
         self.service = service
         engine = NearbyEngine(radio: radio, deviceId: service.credentials.deviceId)
         engine.delegate = self
+        let log = log
+        engine.log = { log.info("\($0)") }
         engine.hasWork = { [weak service] in service?.hasQueued(for: $0) ?? false }
         messageIds = (try? service.storage.messages.nearbyMessageIds()) ?? []
     }
@@ -71,6 +78,7 @@ final class NearbyService: NearbyEngineDelegate {
         guard loop == nil, let service else { return }
         reachability = ServerReachability()
         reachability.pathChanged(satisfied: service.hasNetwork)
+        log.info("start: on \(NearbyPreferences.isEnabled), asked \(BluetoothRadio.hasBeenAsked), network \(service.hasNetwork), certificate \(service.savedSenderCertificate() != nil)")
         startRadioIfAllowed()
         loop = Task { [weak self] in
             while !Task.isCancelled {
@@ -132,6 +140,9 @@ final class NearbyService: NearbyEngineDelegate {
         reachabilityMayHaveChanged(service)
         if isCutOff, !hasCertificate, service.savedSenderCertificate() != nil { hasCertificate = true }
 
+        let changed = isCutOff ? service.openDirectPeer.flatMap { service.hasUnacknowledgedSafetyNumberChange($0) ? $0 : nil } : nil
+        if changed != changedKeyPeer { changedKeyPeer = changed }
+
         var settings = NearbyEngine.Settings()
         settings.isOn = NearbyPreferences.isEnabled
         engine.settings = settings
@@ -144,7 +155,7 @@ final class NearbyService: NearbyEngineDelegate {
         }
         engine.tick()
 
-        if hasServer, Date() >= retryAt {
+        if hasServer || !linkedPeople.isEmpty, Date() >= retryAt {
             // Something may have failed without the connection going away.
             retryAt = Date().addingTimeInterval(retryWait)
             retryWait = min(retryWait * 2, 600)
@@ -196,6 +207,7 @@ final class NearbyService: NearbyEngineDelegate {
         guard isCutOff, !hasServer else { return nil }
         guard NearbyPreferences.isEnabled else { return .waiting }
         if !hasCertificate { return .needsConnection }
+        if let peer, peer == changedKeyPeer { return .changedKey }
         switch availability {
         case .off, .denied: return .needsBluetooth
         case .unknown: return BluetoothRadio.hasBeenAsked ? .waiting : .needsBluetooth
@@ -223,6 +235,8 @@ final class NearbyService: NearbyEngineDelegate {
 
     func nearbyLinked(contact: String) {
         log.info("linked to a contact over Bluetooth")
+        retryWait = 15
+        retryAt = Date().addingTimeInterval(retryWait)
         guard let service else { return }
         Task { await service.catchUpNearby(contact) }
     }

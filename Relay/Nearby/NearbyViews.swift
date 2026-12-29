@@ -17,6 +17,7 @@ extension NearbyStatus {
         case .waiting: "No connection. Texts will send later"
         case .needsBluetooth: "Turn on Bluetooth to text people nearby"
         case .needsConnection: "Connect once to text over Bluetooth"
+        case .changedKey: "Safety number changed. Connect to check it"
         }
     }
 
@@ -24,7 +25,7 @@ extension NearbyStatus {
         switch self {
         case .usingBluetooth: "dot.radiowaves.left.and.right"
         case .waiting: "wifi.slash"
-        case .needsBluetooth, .needsConnection: "exclamationmark.circle"
+        case .needsBluetooth, .needsConnection, .changedKey: "exclamationmark.circle"
         }
     }
 
@@ -36,11 +37,13 @@ extension NearbyStatus {
         case .usingBluetooth:
             return "Your phone and \(them)'s are connected directly over Bluetooth. Texts, replies and reactions go straight across, end-to-end encrypted as always. Keep Relay open on both phones. Photos, voice messages and calls need a connection."
         case .waiting:
-            return "Your texts are saved and send by themselves when you're back online, or when the person you're texting is close by with Relay open. Photos and calls need a connection."
+            return "Your texts are saved and send by themselves when you're back online, or when the person you're texting is close by with Relay open. If they're next to you and it doesn't connect, go online with Relay open on both phones for a moment, then try again. Photos and calls need a connection."
         case .needsBluetooth:
             return "With Bluetooth on, Relay can text people you chat with when they're nearby, even with no signal."
         case .needsConnection:
-            return "This phone hasn't reached Relay in over a week, so it can't prove who you are to other phones. Connect to the internet once and Bluetooth works again."
+            return "This phone hasn't reached Relay for a while, so it can't prove who you are to other phones. Connect to the internet once and Bluetooth works again."
+        case .changedKey:
+            return "\(them)'s safety number has changed, usually because of a new phone or signing in again. Relay won't use Bluetooth with them until the change is confirmed or you accept it. Connect to the internet for a moment to check it."
         }
     }
 }

@@ -23,11 +23,13 @@ after iOS's own permission prompt. The server needed no changes.
 - A phone is **cut off** after 2 seconds with no network, or when the relay
   doesn't answer a check within 10 seconds, whatever iOS says about the network.
   It's back once the relay has answered twice, at least 10 seconds apart.
-- A cut-off phone advertises one fixed service id, nothing else, and scans. A
+- A cut-off phone advertises one fixed service id and a random token, new each
+  time Relay comes on screen, and scans. When both are cut off, the phone with
+  the lower token connects, so there's one connection, not two. A
   phone with a connection scans 5 seconds in every 20, or all the time while a
   chat with an undelivered text is open.
 - At most 4 links. A stranger's phone is dropped after the handshake and left
-  alone for 3 minutes.
+  alone for a minute.
 
 ## The link
 
@@ -41,7 +43,9 @@ nor how many chats it has. Once a contact is recognised, the keys are mixed with
 the shared secret, which shuts out a phone in the middle.
 
 Left out, and treated like strangers: blocked people, message requests, a safety
-number change that hasn't been accepted, and chats hidden by Panic Mode. Relay
+number change that hasn't been accepted, and chats hidden by Panic Mode. Changes are
+checked with the key directory whenever Relay connects, so most are settled
+before the signal goes. Relay
 never lists who is nearby.
 
 **This handshake is our own and hasn't been reviewed by anyone outside.** What

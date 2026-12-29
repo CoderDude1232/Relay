@@ -24,14 +24,24 @@ extension MessagingService {
     /// Everyone else is a stranger to a nearby phone, like anyone we don't know.
     func peopleForNearby() -> [NearbyContact] {
         var people: [NearbyContact] = []
-        for conversation in conversations {
+        // Counts only, for the debug log.
+        var chats = 0, requests = 0, notAllowed = 0, keyCount = 0, noAgreement = 0
+        for conversation in conversations where !conversation.isGroup {
             let peer = conversation.peerAccount
-            guard people.count < 256, !conversation.isGroup, !conversation.isRequest, isNearbyAllowed(peer),
-                  !PanicModeManager.shared.isHidden(conversation.id),
-                  let keys = try? storage.signalStore.identityKeys(address: peer), keys.count == 1,
-                  let agreement = try? engine.identityAgreement(with: keys[0])
-            else { continue }
+            guard people.count < 256 else { break }
+            chats += 1
+            // Hidden chats are left out of the counts too.
+            if PanicModeManager.shared.isHidden(conversation.id) { chats -= 1; continue }
+            if conversation.isRequest { requests += 1; continue }
+            guard isNearbyAllowed(peer) else { notAllowed += 1; continue }
+            guard let keys = try? storage.signalStore.identityKeys(address: peer), keys.count == 1 else { keyCount += 1; continue }
+            guard let agreement = try? engine.identityAgreement(with: keys[0]) else { noAgreement += 1; continue }
             people.append(NearbyContact(id: peer, secret: NearbyContact.secret(fromIdentityAgreement: agreement)))
+        }
+        let summary = "people for Bluetooth: \(people.count) of \(chats) chats; left out: requests \(requests), not allowed or changed key \(notAllowed), not one key \(keyCount), no agreement \(noAgreement)"
+        if summary != lastPeopleSummary {
+            lastPeopleSummary = summary
+            log.info("\(summary)")
         }
         return people
     }
@@ -71,12 +81,18 @@ extension MessagingService {
     /// Sends an entry to the contact's phone if it's linked. Returns the
     /// device that confirmed storing it, or nil.
     func sendNearby(_ item: DeliveryQueue.Item) async -> UInt32? {
-        guard let device = nearby.device(of: item.peer), isNearbyAllowed(item.peer),
-              let content = try? Relay_Content_Content(serializedBytes: item.content), mayGoNearby(content, to: item.peer),
-              (try? requireAcknowledgedIdentity(forPeer: item.peer)) != nil,
-              let envelope = sealForNearby(item.content, peer: item.peer, device: device),
-              await nearby.send(envelope, to: item.peer)
-        else { return nil }
+        guard let device = nearby.device(of: item.peer) else { return nil }
+        func no(_ why: String) -> UInt32? {
+            log.info("not over Bluetooth (\(item.kind.rawValue)): \(why)")
+            return nil
+        }
+        guard isNearbyAllowed(item.peer) else { return no("person not allowed") }
+        guard let content = try? Relay_Content_Content(serializedBytes: item.content), mayGoNearby(content, to: item.peer)
+        else { return no("kind of message waits for a connection") }
+        guard (try? requireAcknowledgedIdentity(forPeer: item.peer)) != nil else { return no("changed key") }
+        guard let envelope = sealForNearby(item.content, peer: item.peer, device: device) else { return no("couldn't seal") }
+        guard await nearby.send(envelope, to: item.peer) else { return no("not confirmed") }
+        log.info("sent over Bluetooth (\(item.kind.rawValue))")
         return device
     }
 
@@ -84,14 +100,21 @@ extension MessagingService {
     /// post-quantum layer), using only what this phone has saved: this never
     /// touches the network. Nil if a key is missing.
     private func sealForNearby(_ content: Data, peer: String, device: UInt32) -> Data? {
-        guard let certificate = savedSenderCertificate(),
-              let address = try? ProtocolAddress(name: peer, deviceId: device),
-              (try? engine.hasSession(with: address)) == true
-        else { return nil }
+        guard let certificate = savedSenderCertificate() else {
+            log.warning("Bluetooth: no sender certificate")
+            return nil
+        }
+        guard let address = try? ProtocolAddress(name: peer, deviceId: device), (try? engine.hasSession(with: address)) == true else {
+            log.warning("Bluetooth: no session with their phone (device \(device))")
+            return nil
+        }
         let keys = peerEnvelopeKeys(peer)
         let key = keys?.keys[device]
         // A device that has had a key always gets the layer.
-        if key == nil, keys?.required.contains(device) == true { return nil }
+        if key == nil, keys?.required.contains(device) == true {
+            log.warning("Bluetooth: no envelope key for their phone")
+            return nil
+        }
         guard let padded = try? ContentPadding.pad(content),
               // Checked before encrypting: a message that turns out too big
               // would have used up a ratchet step for nothing.

@@ -79,13 +79,12 @@ final class NearbyLink {
     }
 
     var onReady: (() -> Void)?
+    /// Why things happened, for the debug log. Never who or what.
+    var log: ((String) -> Void)?
     var onStatus: (() -> Void)?
     var onClose: (() -> Void)?
     /// An envelope from the contact; true once it's safely stored.
     var onEnvelope: ((Data) async -> Bool)?
-
-    /// The same on both phones, to agree on which of two links to keep.
-    var tieBreaker: Data { keys?.transcript ?? Data() }
 
     init(channel: any NearbyChannel, contacts: [NearbyContact], deviceId: UInt32, status: NearbyStatus, timing: Timing = Timing()) {
         self.channel = channel
@@ -98,14 +97,20 @@ final class NearbyLink {
     func start() {
         let handshake = NearbyHandshake(isInitiator: channel.isInitiator)
         self.handshake = handshake
-        channel.onReceive = { [weak self] in self?.received($0) }
         channel.onDrained = { [weak self] in self?.pump() }
-        channel.onClose = { [weak self] in self?.finishClosing() }
+        channel.onClose = { [weak self] in
+            self?.log?("the other phone or iOS ended it")
+            self?.finishClosing()
+        }
         channel.write(handshake.hello)
+        // After our hello: their first bytes may be here already, and the
+        // answer to them must not go out before it.
+        channel.onReceive = { [weak self] in self?.received($0) }
         let limit = timing.handshake
         Task { [weak self] in
             try? await Task.sleep(for: limit)
-            guard let self, !self.isReady else { return }
+            guard let self, !self.isReady, !self.isClosed else { return }
+            self.log?("handshake timed out, \(self.keys == nil ? "no hello" : "no answer") from the other phone")
             self.close()
         }
     }
@@ -133,7 +138,10 @@ final class NearbyLink {
     /// Keeps an idle link alive and drops a dead one. Call about once a second.
     func tick(now: Date = Date()) {
         guard isReady else { return }
-        if now.timeIntervalSince(lastReceived) > timing.deadAfter { return close() }
+        if now.timeIntervalSince(lastReceived) > timing.deadAfter {
+            log?("nothing heard for a while")
+            return close()
+        }
         if now.timeIntervalSince(lastSent) > timing.pingEvery { enqueue(.ping, 0, Data()) }
     }
 
@@ -244,6 +252,7 @@ final class NearbyLink {
                 try fragment(plain)
             }
         } catch {
+            log?("bytes that make no sense \(isReady ? "after" : "during") the handshake: \(type(of: error))")
             close()
         }
     }

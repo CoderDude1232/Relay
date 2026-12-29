@@ -248,6 +248,8 @@ final class MessagingService {
     private(set) var isOnWifi: Bool = true
     /// Bluetooth messaging (Nearby/, docs/NEARBY.md).
     @ObservationIgnored private(set) lazy var nearby = NearbyService(service: self)
+    @ObservationIgnored private var keysSettledAt: [String: Date] = [:]
+    @ObservationIgnored var lastPeopleSummary = ""
     /// Queue entries being sent right now, and people whose queue is being
     /// worked through (Nearby/MessagingService+Delivery.swift).
     @ObservationIgnored var deliveriesInFlight: Set<String> = []
@@ -741,6 +743,7 @@ final class MessagingService {
         Task { await resendPendingSends() }
         Task { await resendWaitingSends() }
         sendEverythingQueued()
+        Task { await settleChangedKeys() }
         startWaitingChecks()
         onConnected?()
     }
@@ -6061,6 +6064,33 @@ final class MessagingService {
         if waitingSends().contains(where: { $0.peer == peer }) {
             Task { await self.resendWaitingSends(peer: peer, force: true) }
         }
+        identityAcknowledged(peer: peer)
+    }
+
+    /// A contact's changed key was accepted or confirmed: what was held for
+    /// them can go, and Bluetooth may be used with them again.
+    private func identityAcknowledged(peer: String) {
+        nearby.contactsChanged()
+        Task { await sendQueued(to: peer) }
+    }
+
+    /// Settles changed keys while there's a connection, for the most recent
+    /// chats: drops keys of devices they no longer have, and asks the directory
+    /// about the new one. The same checks opening the chat makes. Without this,
+    /// a contact who signed in again can't be texted over Bluetooth until
+    /// their chat has been open online. Nothing is accepted that the directory
+    /// doesn't confirm.
+    private func settleChangedKeys() async {
+        let peers = conversations.filter { !$0.isGroup && !$0.isRequest && !isBlocked($0.peerAccount) }
+            .prefix(30).map(\.peerAccount)
+            .filter { $0 != credentials.accountId && $0 != noteToSelfAccount && !isRelayOfficial($0) }
+            .filter { hasUnacknowledgedSafetyNumberChange($0) }
+        for peer in peers.prefix(10) where Date().timeIntervalSince(keysSettledAt[peer] ?? .distantPast) > 3600 {
+            guard !isStopped, nearby.hasServer else { return }
+            keysSettledAt[peer] = Date()
+            await refreshPeerIdentitiesIfConflicting(peer: peer)
+            await refreshTransparency(peer: peer)
+        }
     }
 
     /// The key directory just confirmed `key` as `peer`'s published key. If
@@ -6079,6 +6109,7 @@ final class MessagingService {
             else { return false }
             try acknowledgeIdentities(current, forPeer: peer)
             safetyLog.notice("change accepted automatically, directory confirmed it: \(safetyNumberSummary(peer: peer))")
+            identityAcknowledged(peer: peer)
             return true
         } catch {
             log.error("directory acknowledgement failed: \(error)")

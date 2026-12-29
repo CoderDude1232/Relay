@@ -36,7 +36,10 @@ public final class NearbyEngine {
     static let scanRound: TimeInterval = 20
     static let scanFor: TimeInterval = 5
     /// How long to leave a phone alone after finding nothing to do with it.
-    static let ignoreFor: TimeInterval = 180
+    static let ignoreFor: TimeInterval = 60
+    /// After a connection that failed before the handshake was over, which is
+    /// often just the radio.
+    static let retryAfter: TimeInterval = 5
     /// A link nobody needs any more closes after this.
     static let idleClose: TimeInterval = 20
 
@@ -51,6 +54,8 @@ public final class NearbyEngine {
     public var isEager = false { didSet { if isEager != oldValue { update() } } }
     /// Something is waiting to go to or come from someone nearby.
     public var hasWork: ((String) -> Bool)?
+    /// For the debug log. Never who or what.
+    public var log: ((String) -> Void)?
 
     public private(set) var isRunning = false
     private var isCutOff = false
@@ -59,6 +64,9 @@ public final class NearbyEngine {
     /// Links whose contact the delegate knows about.
     private var announced: Set<UUID> = []
     private var ignoredUntil: [UUID: Date] = [:]
+    /// Short numbers for the debug log.
+    private var names: [UUID: Int] = [:]
+    private var nextName = 1
     private var startedAt = Date()
     private var lastSnapshot = Snapshot()
 
@@ -173,8 +181,8 @@ public final class NearbyEngine {
         return (ignoredUntil[peripheral] ?? .distantPast) <= Date()
     }
 
-    private func ignore(_ link: NearbyLink, now: Date = Date()) {
-        if let id = link.channel.peripheralId { ignoredUntil[id] = now.addingTimeInterval(Self.ignoreFor) }
+    private func ignore(_ link: NearbyLink, for time: TimeInterval = NearbyEngine.ignoreFor, now: Date = Date()) {
+        if let id = link.channel.peripheralId { ignoredUntil[id] = now.addingTimeInterval(time) }
     }
 
     private func isUseful(_ link: NearbyLink) -> Bool {
@@ -188,12 +196,16 @@ public final class NearbyEngine {
         let link = NearbyLink(channel: channel, contacts: delegate.nearbyContacts(), deviceId: deviceId,
                               status: NearbyStatus(isCutOff: isCutOff), timing: timing)
         links.append(link)
+        let name = nextName
+        nextName += 1
+        names[link.id] = name
+        log?("link \(name) open, \(channel.isInitiator ? "we" : "they") connected, \(delegate.nearbyContacts().count) people to look for")
+        link.log = { [weak self] in self?.log?("link \(name): \($0)") }
         link.onReady = { [weak self, weak link] in link.map { self?.ready($0) } }
         link.onStatus = { [weak self, weak link] in
             guard let self, let link else { return }
             self.notifyIfChanged()
-            if let contact = link.contact?.id, link.remoteDevice != nil, !self.announced.contains(link.id) {
-                self.announced.insert(link.id)
+            if let contact = link.contact?.id, link.remoteDevice != nil, self.announced.insert(link.id).inserted {
                 self.delegate?.nearbyLinked(contact: contact)
             }
         }
@@ -206,14 +218,9 @@ public final class NearbyEngine {
     }
 
     private func ready(_ link: NearbyLink) {
-        if let contact = link.contact?.id,
-           let other = links.first(where: { $0 !== link && $0.isReady && $0.contact?.id == contact }) {
-            // Both phones connected to each other: both keep the same one.
-            let drop = link.tieBreaker.lexicographicallyPrecedes(other.tieBreaker) ? other : link
-            drop.close()
-            if drop === link { return }
-            return notifyIfChanged()
-        }
+        // If two phones have connected to each other, both links stay: ending
+        // one can end the other, and either will do for sending.
+        link.log?("handshake done, \(link.contact == nil ? "a stranger" : "a contact"), they are \(link.remoteStatus.isCutOff ? "cut off" : "online")")
         guard isUseful(link) else {
             ignore(link)
             return link.close()
@@ -223,9 +230,10 @@ public final class NearbyEngine {
     }
 
     private func closed(_ link: NearbyLink) {
+        link.log?("closed")
+        names[link.id] = nil
         announced.remove(link.id)
-        // Never got as far as saying hello: leave it alone for a while.
-        if link.contact == nil, Date().timeIntervalSince(link.openedAt) < 15, !link.wasReady { ignore(link) }
+        if link.contact == nil, Date().timeIntervalSince(link.openedAt) < 15, !link.wasReady { ignore(link, for: Self.retryAfter) }
         links.removeAll { $0 === link }
         notifyIfChanged()
     }

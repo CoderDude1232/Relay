@@ -3,7 +3,7 @@
 //  Relay
 //
 //  The nearby radio over Core Bluetooth. A phone with no signal advertises one
-//  fixed service, with no name or anything else in it; a phone that finds it
+//  fixed service and a random token (NearbyMeeting); a phone that finds it
 //  connects and subscribes. Bytes go one way as writes and the other as
 //  notifications. Who the phones are, and all encryption, is NearbyLink's
 //  business (RelayKit).
@@ -12,6 +12,7 @@
 import CoreBluetooth
 import Foundation
 import RelayKit
+import SecureStorage
 
 private let serviceId = CBUUID(string: "AC8C92D6-DC4A-4490-B3B6-20C514F787B0")
 /// Written by the phone that connected.
@@ -39,6 +40,13 @@ final class BluetoothRadio: NSObject, NearbyRadio {
     private var connecting: [UUID: CBPeripheral] = [:]
     private var outgoing: [UUID: CentralChannel] = [:]
     private var incoming: [UUID: PeripheralChannel] = [:]
+
+    /// The tokens of phones we're connected or connecting to. iOS gives a
+    /// phone a new id every so often; the token stays.
+    private var tokens: [UUID: String] = [:]
+    private var meeting = NearbyMeeting()
+    private var hasLoggedSighting: Set<UUID> = []
+    private let log = RelayLog("bluetooth")
 
     private static let connectTimeout: Duration = .seconds(12)
     private static let maxConnecting = 2
@@ -68,6 +76,7 @@ final class BluetoothRadio: NSObject, NearbyRadio {
     func setAdvertising(_ on: Bool) {
         guard on != wantsAdvertising else { return }
         wantsAdvertising = on
+        log.info("advertising wanted: \(on)")
         updateAdvertising()
     }
 
@@ -84,6 +93,9 @@ final class BluetoothRadio: NSObject, NearbyRadio {
         for channel in incoming.values { channel.close() }
         for phone in connecting.values { central?.cancelPeripheralConnection(phone) }
         connecting = [:]
+        tokens = [:]
+        hasLoggedSighting = []
+        meeting.startOver()
     }
 
     private func updateAdvertising() {
@@ -101,7 +113,8 @@ final class BluetoothRadio: NSObject, NearbyRadio {
             service.characteristics = [inbox, outbox]
             peripheral.add(service) // advertises once it's added
         } else if !peripheral.isAdvertising {
-            peripheral.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [serviceId]])
+            peripheral.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [serviceId],
+                                         CBAdvertisementDataLocalNameKey: meeting.token])
         }
     }
 
@@ -117,14 +130,18 @@ final class BluetoothRadio: NSObject, NearbyRadio {
 
     private func dropAll() {
         connecting = [:]
+        tokens = [:]
         let gone: [any Droppable] = Array(outgoing.values) + Array(incoming.values)
         outgoing = [:]
         incoming = [:]
         for channel in gone { channel.dropped() }
     }
 
-    private func giveUp(on phone: CBPeripheral) {
+    private func giveUp(on phone: CBPeripheral, _ why: String) {
+        log.warning("gave up connecting: \(why)")
         connecting[phone.identifier] = nil
+        outgoing.removeValue(forKey: phone.identifier)?.dropped()
+        tokens[phone.identifier] = nil
         central?.cancelPeripheralConnection(phone)
     }
 }
@@ -138,41 +155,63 @@ private protocol Droppable {
 
 extension BluetoothRadio: CBCentralManagerDelegate, CBPeripheralDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        log.info("central state \(central.state.rawValue), permission \(CBManager.authorization.rawValue)")
         if central.state == .poweredOn { updateScanning() } else { dropAll() }
         onAvailabilityChange?()
     }
 
     func centralManager(_ central: CBCentralManager, didDiscover phone: CBPeripheral, advertisementData: [String: Any], rssi: NSNumber) {
         let id = phone.identifier
+        let token = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        if hasLoggedSighting.insert(id).inserted {
+            log.info("found a phone, signal \(rssi.intValue), token \(token == nil ? "missing" : "present")")
+        }
         guard wantsScanning, connecting[id] == nil, outgoing[id] == nil, connecting.count < Self.maxConnecting,
+              token == nil || !tokens.values.contains(token!),
+              meeting.shouldConnect(to: id, token: token, isAdvertising: wantsAdvertising, hasIncoming: !incoming.isEmpty),
               shouldConnect?(id) == true else { return }
+        log.info("connecting")
         connecting[id] = phone
+        tokens[id] = token
         phone.delegate = self
         central.connect(phone)
         Task { [weak self] in
             // Core Bluetooth never gives up by itself.
             try? await Task.sleep(for: Self.connectTimeout)
             guard let self, self.connecting[id] === phone else { return }
-            self.giveUp(on: phone)
+            self.giveUp(on: phone, "timed out, state \(phone.state.rawValue), services \(phone.services?.count ?? -1)")
         }
     }
 
     func centralManager(_ central: CBCentralManager, didConnect phone: CBPeripheral) {
         guard connecting[phone.identifier] != nil else { return central.cancelPeripheralConnection(phone) }
+        log.info("connected, looking for the service")
         phone.discoverServices([serviceId])
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect phone: CBPeripheral, error: Error?) {
+        log.warning("couldn't connect: \(Self.code(error))")
         connecting[phone.identifier] = nil
+        tokens[phone.identifier] = nil
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral phone: CBPeripheral, error: Error?) {
+        log.info("disconnected: \(Self.code(error))")
         connecting[phone.identifier] = nil
+        tokens[phone.identifier] = nil
         outgoing.removeValue(forKey: phone.identifier)?.dropped()
     }
 
+    /// Core Bluetooth's error, without its text.
+    private static func code(_ error: Error?) -> String {
+        guard let error = error as NSError? else { return "no error" }
+        return "\(error.domain) \(error.code)"
+    }
+
     func peripheral(_ phone: CBPeripheral, didDiscoverServices error: Error?) {
-        guard let service = phone.services?.first(where: { $0.uuid == serviceId }) else { return giveUp(on: phone) }
+        guard let service = phone.services?.first(where: { $0.uuid == serviceId }) else {
+            return giveUp(on: phone, "service not found, \(Self.code(error))")
+        }
         phone.discoverCharacteristics([inboxId, outboxId], for: service)
     }
 
@@ -180,7 +219,7 @@ extension BluetoothRadio: CBCentralManagerDelegate, CBPeripheralDelegate {
         guard connecting[phone.identifier] != nil,
               let inbox = service.characteristics?.first(where: { $0.uuid == inboxId }),
               let outbox = service.characteristics?.first(where: { $0.uuid == outboxId })
-        else { return giveUp(on: phone) }
+        else { return giveUp(on: phone, "characteristics not found, \(Self.code(error))") }
         // Made before subscribing: their first bytes can come before iOS says
         // the subscription is on.
         outgoing[phone.identifier] = CentralChannel(phone: phone, inbox: inbox) { [weak self] channel in
@@ -194,10 +233,9 @@ extension BluetoothRadio: CBCentralManagerDelegate, CBPeripheralDelegate {
     func peripheral(_ phone: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         guard connecting.removeValue(forKey: phone.identifier) != nil, let channel = outgoing[phone.identifier] else { return }
         guard error == nil, characteristic.isNotifying else {
-            outgoing[phone.identifier] = nil
-            central?.cancelPeripheralConnection(phone)
-            return
+            return giveUp(on: phone, "couldn't subscribe, \(Self.code(error))")
         }
+        log.info("subscribed")
         if let onChannel { onChannel(channel) } else { channel.close() }
     }
 
@@ -220,6 +258,7 @@ extension BluetoothRadio: CBCentralManagerDelegate, CBPeripheralDelegate {
 
 extension BluetoothRadio: CBPeripheralManagerDelegate {
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
+        log.info("peripheral state \(peripheral.state.rawValue)")
         if peripheral.state == .poweredOn {
             updateAdvertising()
         } else {
@@ -231,11 +270,21 @@ extension BluetoothRadio: CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: Error?) {
-        if error != nil { isServiceAdded = false } else { updateAdvertising() }
+        if error != nil {
+            log.warning("couldn't add the service: \(Self.code(error))")
+            isServiceAdded = false
+        } else {
+            updateAdvertising()
+        }
+    }
+
+    func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) {
+        log.info("advertising started: \(Self.code(error))")
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
         guard characteristic.uuid == outboxId, let outbox else { return }
+        log.info("a phone subscribed to us")
         // For quicker texts; the link is short-lived.
         peripheral.setDesiredConnectionLatency(.low, for: central)
         let channel = PeripheralChannel(manager: peripheral, central: central, outbox: outbox) { [weak self] channel in

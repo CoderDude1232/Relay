@@ -106,6 +106,9 @@ chatted before. The simulator has no Bluetooth.
 - ☐ A loses signal, B stays online, both in their chat: within about 30 s both
   show "Using Bluetooth". Texts, replies, reactions, edits and unsends cross
   both ways, show "Bluetooth" by the time and turn to delivered.
+- ☐ B signs out and in again (new key). A goes online with Relay open for a
+  moment, without opening the chat, then both lose signal: they still link. If
+  A hadn't gone online: "Safety number changed. Connect to check it".
 - ☐ Both lose signal: the same. A photo fails with Retry, and sends after
   signal is back.
 - ☐ Signal back on A: no message appears twice, on either phone or on a linked

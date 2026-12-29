@@ -92,7 +92,17 @@ extension MessagingService {
                 } catch where Self.isTransientSendError(error) {
                     // Still no route: the rest would fail too. Anything else
                     // is about this one entry, which mustn't hold up the others.
+                    // With their phone linked, a later one may still go over Bluetooth
+                    // when this one can't (a profile update, say).
+                    if nearby.device(of: peer) != nil { continue }
                     if error is NoRouteError || error is URLError || error is RelayAPIError { break }
+                } catch let error as SafetyNumberChangedError {
+                    // Kept, not sent, until the new key is confirmed by the
+                    // directory or accepted; then `identityAcknowledged` tries
+                    // again. The same as a message waiting for a sign-in.
+                    log.info("queued sends held: changed key")
+                    if item.kind == .text { noteBlockedSafetyWarning(peer: error.peer) }
+                    break
                 } catch {
                     try? storage.deliveryQueue.remove(id: item.id)
                     if let messageId = item.messageId, item.skipDevice == nil, let conversationId = conversationId(ofMessage: messageId) {

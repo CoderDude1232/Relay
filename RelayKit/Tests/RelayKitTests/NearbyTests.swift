@@ -20,7 +20,15 @@ private final class MemoryChannel: NearbyChannel {
     let isInitiator: Bool
     let peripheralId: UUID?
     var queuedBytes = 0
-    var onReceive: ((Data) -> Void)?
+    /// Bytes that came before anyone was listening.
+    var early: Data?
+    var onReceive: ((Data) -> Void)? {
+        didSet {
+            guard let early, let onReceive else { return }
+            self.early = nil
+            onReceive(early)
+        }
+    }
     var onDrained: (() -> Void)?
     var onClose: (() -> Void)?
     weak var other: MemoryChannel?
@@ -268,17 +276,31 @@ struct NearbyLinkTests {
         }
     }
 
-    /// Two contacts who both have no signal find each other twice.
-    @Test func twoLinksToTheSamePersonBecomeOne() async {
+    /// Two contacts who both have no signal may connect to each other at once.
+    /// Neither link is ended, as that can take the other with it.
+    @Test func bothPhonesConnectingAtOnceWorks() async {
         let air = Air()
         let a = Phone(air, contacts: [ann.contact(bob)], cutOff: true)
         let b = Phone(air, contacts: [bob.contact(ann)], cutOff: true)
         air.meet()
-        #expect(await eventually { !a.linked.isEmpty && !b.linked.isEmpty })
-        try? await Task.sleep(for: .milliseconds(200))
+        #expect(air.channels.count == 4)
+        #expect(await eventually { a.linked.count == 2 && b.linked.count == 2 })
         #expect(a.engine.linkedContacts == ["bob"] && b.engine.linkedContacts == ["ann"])
         #expect(await a.engine.send(envelope: Data([1]), to: "bob"))
         #expect(await b.engine.send(envelope: Data([2]), to: "ann"))
+        #expect(air.channels.allSatisfy { $0.isOpen })
+    }
+
+    /// The other phone's hello can be waiting before we've said ours.
+    @Test func helloAlreadyWaiting() async {
+        let (x, y) = MemoryChannel.pair()
+        let hello = NearbyHandshake(isInitiator: false).hello
+        x.early = hello
+        let link = NearbyLink(channel: x, contacts: [], deviceId: 1, status: .init(isCutOff: true))
+        link.start()
+        #expect(x.sent.prefix(4) == NearbyHandshake.magic)
+        #expect(x.sent.count > NearbyHandshake.helloLength)
+        _ = y
     }
 
     @Test func blockingDropsTheLink() async {
@@ -327,6 +349,50 @@ struct NearbyLinkTests {
         a.engine.isEager = true
         a.engine.tick(now: start.addingTimeInterval(11))
         #expect(a.radio.isScanning)
+    }
+}
+
+// MARK: - Who connects
+
+struct NearbyMeetingTests {
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    private let phone = UUID()
+
+    @Test func onlyOneOfTwoConnects() {
+        for _ in 0..<50 {
+            var a = NearbyMeeting(), b = NearbyMeeting()
+            let aGoes = a.shouldConnect(to: phone, token: b.token, isAdvertising: true, hasIncoming: false, now: t0)
+            let bGoes = b.shouldConnect(to: phone, token: a.token, isAdvertising: true, hasIncoming: false, now: t0)
+            #expect(aGoes != bGoes)
+        }
+    }
+
+    @Test func aPhoneWithSignalAlwaysConnects() {
+        var a = NearbyMeeting(token: "zzzzzzzz")
+        let goes = a.shouldConnect(to: phone, token: "aaaaaaaa", isAdvertising: false, hasIncoming: false, now: t0)
+        #expect(goes)
+    }
+
+    @Test func takesOverIfTheOtherNeverConnects() {
+        var a = NearbyMeeting(token: "zzzzzzzz")
+        func go(_ s: TimeInterval, incoming: Bool = false) -> Bool {
+            a.shouldConnect(to: phone, token: "aaaaaaaa", isAdvertising: true, hasIncoming: incoming, now: t0.addingTimeInterval(s))
+        }
+        let early = go(0) || go(11)
+        #expect(!early)
+        let late = go(13)
+        #expect(late)
+        // They did connect: the wait starts again once they're gone.
+        let connected = go(14, incoming: true) || go(20)
+        #expect(!connected)
+    }
+
+    @Test func missingTokenWaitsForIt() {
+        var a = NearbyMeeting(token: "aaaaaaaa")
+        let first = a.shouldConnect(to: phone, token: nil, isAdvertising: true, hasIncoming: false, now: t0)
+        #expect(!first)
+        let later = a.shouldConnect(to: phone, token: nil, isAdvertising: true, hasIncoming: false, now: t0.addingTimeInterval(3))
+        #expect(later)
     }
 }
 
