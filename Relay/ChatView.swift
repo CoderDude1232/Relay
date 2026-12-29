@@ -250,7 +250,15 @@ struct ChatView: View {
         service.activeMessages.filter { selectedMessageIds.contains($0.id) }
     }
 
+    /// The Bluetooth label for this chat, if it has anything to say.
+    private var nearbyStatus: NearbyStatus? {
+        guard !isNoteToSelf, !isRelayOfficial, !isRequest else { return nil }
+        return service.nearby.status(forPeer: isGroup ? nil : conversation?.peerAccount)
+    }
+
     private var connectionSubtitle: String? {
+        // The label under the bar says more.
+        if nearbyStatus != nil { return nil }
         switch service.connectionState {
         case .connected: return nil
         case .connecting: return "Connecting..."
@@ -753,6 +761,9 @@ struct ChatView: View {
         }
         .safeAreaInset(edge: .top) {
             VStack(spacing: 0) {
+                if let nearbyStatus {
+                    NearbyStatusPill(status: nearbyStatus, name: isGroup ? nil : peerName, nearby: service.nearby)
+                }
                 if inChatSearchActive {
                     HStack(spacing: 10) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -3955,6 +3966,10 @@ private struct MessageBubble: View {
                 Image(systemName: "star.fill")
                     .foregroundStyle(.yellow)
             }
+            if service.nearby.messageIds.contains(message.id) {
+                Text("Bluetooth")
+                    .accessibilityLabel(message.isOutgoing ? "Sent by Bluetooth" : "Received by Bluetooth")
+            }
             Text(timeLabel)
             if message.isOutgoing {
                 statusView(onBubble: onBubble)
@@ -5274,6 +5289,10 @@ private struct MessageInfoView: View {
             Section {
                 LabeledContent("From", value: isOwnAuthor ? "You" : peerName)
                 LabeledContent(message.isOutgoing ? "Sent" : "Received", value: Self.full(sentDate))
+                if service?.nearby.messageIds.contains(message.id) == true {
+                    Label(message.isOutgoing ? "Sent by Bluetooth" : "Received by Bluetooth",
+                          systemImage: "dot.radiowaves.left.and.right")
+                }
             }
             if message.isOutgoing && !isGroup, let service {
                 let times = service.receiptTimes(for: message)

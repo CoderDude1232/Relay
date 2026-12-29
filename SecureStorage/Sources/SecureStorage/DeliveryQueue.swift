@@ -95,12 +95,13 @@ public struct DeliveryQueue: Sendable {
         try db.run("DELETE FROM delivery_queue WHERE peer = ?", [.text(peer)])
     }
 
-    /// Takes out and returns entries older than `date`.
-    public func expire(before date: Date) throws -> [Item] {
-        let cutoff = SQLValue.integer(Int64(date.timeIntervalSince1970 * 1000))
+    /// Takes out and returns texts older than `date`, or everything else.
+    public func expire(texts: Bool, before date: Date) throws -> [Item] {
+        let clause = "WHERE created_at < ? AND (kind = 'text') = ?"
+        let values: [SQLValue] = [.integer(Int64(date.timeIntervalSince1970 * 1000)), .integer(texts ? 1 : 0)]
         return try db.transaction {
-            let old = try read("WHERE created_at < ? ORDER BY seq", [cutoff])
-            try db.run("DELETE FROM delivery_queue WHERE created_at < ?", [cutoff])
+            let old = try read(clause + " ORDER BY seq", values)
+            try db.run("DELETE FROM delivery_queue " + clause, values)
             return old
         }
     }

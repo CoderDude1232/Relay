@@ -303,6 +303,8 @@ struct SettingsView: View {
         ("Wi-Fi Only Downloads", "wifi media download cellular", .data),
         ("Scam Warnings", "scam fraud warning", .privacy),
         ("Send Delay", "delay timing jitter", .privacy),
+        ("Bluetooth Messaging", "bluetooth nearby offline no signal", .privacy),
+        ("Help Nearby Phones", "bluetooth bridge nearby offline signal relay", .privacy),
         ("Proxy", "proxy blocked censorship connect", .proxy),
         ("Data & Retention", "retention server stores policy legal", .about),
         ("Privacy Policy", "privacy policy terms legal", .about),
@@ -1037,6 +1039,8 @@ struct PrivacySettingsView: View {
             } footer: {
                 Text("Let people see when you're typing and when you've read their messages. With typing indicators off you still see theirs.")
             }
+
+            NearbySettingsSection(nearby: service.nearby)
 
             Section("Messaging") {
                 SettingsToggleRow(systemName: "timer", color: .orange, title: "Send Delay",

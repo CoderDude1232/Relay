@@ -66,6 +66,8 @@ public final class NearbyEngine {
     private var hasServer = true
     private var limiter: BridgeLimiter
     private var links: [NearbyLink] = []
+    /// Links whose contact the delegate knows about.
+    private var announced: Set<UUID> = []
     private var ignoredUntil: [UUID: Date] = [:]
     private var startedAt = Date()
     private var lastSnapshot = Snapshot()
@@ -103,7 +105,7 @@ public final class NearbyEngine {
 
     public var availability: NearbyAvailability { isRunning ? radio.availability : .unknown }
     /// Contacts whose phones are linked now.
-    public var linkedContacts: Set<String> { Set(links.compactMap { $0.isReady ? $0.contact?.id : nil }) }
+    public var linkedContacts: Set<String> { Set(links.compactMap { $0.remoteDevice == nil || !$0.isReady ? nil : $0.contact?.id }) }
     /// A nearby phone will pass requests on to the relay.
     public var canCarry: Bool { links.contains { $0.isReady && $0.remoteStatus.canBridge } }
     /// This phone is ready to pass requests on for another right now.
@@ -112,7 +114,7 @@ public final class NearbyEngine {
     public func remoteDevice(of contact: String) -> UInt32? { link(to: contact)?.remoteDevice }
 
     private func link(to contact: String) -> NearbyLink? {
-        links.first { $0.isReady && $0.contact?.id == contact }
+        links.first { $0.isReady && $0.remoteDevice != nil && $0.contact?.id == contact }
     }
 
     public func start(now: Date = Date()) {
@@ -146,6 +148,7 @@ public final class NearbyEngine {
     /// Someone was blocked, or a chat hidden: drop links that are no longer
     /// allowed.
     public func contactsChanged() {
+        guard links.contains(where: { $0.contact != nil }) else { return }
         let allowed = Set((delegate?.nearbyContacts() ?? []).map(\.id))
         for link in links where link.contact.map({ !allowed.contains($0.id) }) ?? false { link.close() }
     }
@@ -209,7 +212,14 @@ public final class NearbyEngine {
                               status: NearbyStatus(isCutOff: isCutOff, canBridge: canBridge(Date())), timing: timing)
         links.append(link)
         link.onReady = { [weak self, weak link] in link.map { self?.ready($0) } }
-        link.onStatus = { [weak self] in self?.notifyIfChanged() }
+        link.onStatus = { [weak self, weak link] in
+            guard let self, let link else { return }
+            self.notifyIfChanged()
+            if let contact = link.contact?.id, link.remoteDevice != nil, !self.announced.contains(link.id) {
+                self.announced.insert(link.id)
+                self.delegate?.nearbyLinked(contact: contact)
+            }
+        }
         link.onClose = { [weak self, weak link] in link.map { self?.closed($0) } }
         link.onEnvelope = { [weak self, weak link] envelope in
             guard let contact = link?.contact?.id, let delegate = self?.delegate else { return false }
@@ -235,12 +245,13 @@ public final class NearbyEngine {
             ignore(link)
             return link.close()
         }
+        // A contact is announced once they've said which device they are.
         notifyIfChanged()
-        if let contact = link.contact?.id { delegate?.nearbyLinked(contact: contact) }
     }
 
     private func closed(_ link: NearbyLink) {
         limiter.forget(link: link.id)
+        announced.remove(link.id)
         // Never got as far as saying hello: leave it alone for a while.
         if link.contact == nil, Date().timeIntervalSince(link.openedAt) < 15, !link.wasReady { ignore(link) }
         links.removeAll { $0 === link }

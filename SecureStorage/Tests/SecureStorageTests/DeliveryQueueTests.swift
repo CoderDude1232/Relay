@@ -71,18 +71,19 @@ struct DeliveryQueueTests {
     @Test func expiresOldEntries() throws {
         let queue = try open().deliveryQueue
         try queue.add(item("old", at: 1_000))
+        try queue.add(item("edit", kind: .control, at: 1_000))
         try queue.add(item("new", at: 3_000))
-        #expect(try queue.expire(before: Date(timeIntervalSince1970: 2)).map(\.id) == ["old"])
-        #expect(try queue.items(for: "ann").map(\.id) == ["new"])
+        #expect(try queue.expire(texts: true, before: Date(timeIntervalSince1970: 2)).map(\.id) == ["old"])
+        #expect(try queue.items(for: "ann").map(\.id) == ["edit", "new"])
+        #expect(try queue.expire(texts: false, before: Date(timeIntervalSince1970: 2)).map(\.id) == ["edit"])
     }
 
     @Test func bluetoothMarkGoesWithTheMessage() throws {
         let store = try open()
         try addMessage("1", store)
-        let chat = try store.messages.conversation(withPeer: "ann")
         try store.messages.markNearby(messageId: "1")
         try store.messages.markNearby(messageId: "1")
-        #expect(try store.messages.nearbyMessageIds(in: chat) == ["1"])
+        #expect(try store.messages.nearbyMessageIds() == ["1"])
         try store.messages.deleteMessage(id: "1")
         #expect(try store.database.query("SELECT COUNT(*) FROM nearby_messages").first?.first?.int64 == 0)
     }
@@ -94,6 +95,24 @@ struct DeliveryQueueTests {
             try store.messages.insertMessage(id: id, conversationId: chat, isOutgoing: true, body: id, timestamp: Int64(at), status: status)
         }
         #expect(try store.messages.unconfirmedTexts(in: chat, since: 10) == ["sent", "late"])
+    }
+
+    /// The relay's answer can come after the other phone's confirmation.
+    @Test func sentNeverUndoesDelivered() throws {
+        let store = try open()
+        try addMessage("1", store)
+        func status() throws -> String? {
+            try store.database.query("SELECT status FROM messages WHERE id = '1'").first?.first?.string
+        }
+        try store.messages.markSent(messageId: "1")
+        #expect(try status() == "sent")
+        try store.messages.markDelivered(messageId: "1")
+        #expect(try status() == "delivered")
+        try store.messages.markSent(messageId: "1")
+        #expect(try status() == "delivered")
+        try store.messages.updateStatus(messageId: "1", status: .read)
+        try store.messages.markDelivered(messageId: "1")
+        #expect(try status() == "read")
     }
 
     @Test func onlyNewerChangesApply() throws {

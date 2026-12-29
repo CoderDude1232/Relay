@@ -51,6 +51,20 @@ private final class MemoryChannel: NearbyChannel {
         sent.append(data)
         let data = tamper?(data) ?? data
         queuedBytes += data.count
+        if isHeld { held.append(data) } else { deliver(data) }
+    }
+
+    /// Set while the radio is too busy to take anything.
+    var isHeld = false {
+        didSet {
+            guard !isHeld else { return }
+            for data in held { deliver(data) }
+            held = []
+        }
+    }
+    private var held: [Data] = []
+
+    private func deliver(_ data: Data) {
         Task { @MainActor in
             // Delivered in uneven pieces, as Bluetooth packets would be.
             var rest = data
@@ -123,6 +137,7 @@ private final class Phone: NearbyEngineDelegate {
     let engine: NearbyEngine
     var contacts: [NearbyContact]
     var received: [(from: String, envelope: Data)] = []
+    var whenReceived: (() -> Void)?
     var linked: [String] = []
     var stores = true
     var forwarded: [Data] = []
@@ -141,6 +156,7 @@ private final class Phone: NearbyEngineDelegate {
 
     func nearbyContacts() -> [NearbyContact] { contacts }
     func nearbyReceived(envelope: Data, from contact: String) async -> Bool {
+        whenReceived?()
         if stores { received.append((contact, envelope)) }
         return stores
     }
@@ -156,7 +172,7 @@ private final class Phone: NearbyEngineDelegate {
 
 @MainActor
 private func eventually(_ condition: () -> Bool) async -> Bool {
-    for _ in 0..<400 {
+    for _ in 0..<4000 { // long enough for a busy CI machine
         if condition() { return true }
         try? await Task.sleep(for: .milliseconds(5))
     }
@@ -277,7 +293,8 @@ struct NearbyLinkTests {
             let link = NearbyLink(channel: y, contacts: [], deviceId: 1, status: .init(isCutOff: true, canBridge: false))
             link.start()
             x.write(NearbyHandshake(isInitiator: true).hello + NearbyHandshake.randomBytes(size))
-            _ = await eventually { link.isClosed }
+            // The shortest just looks unfinished, so it isn't closed yet.
+            try? await Task.sleep(for: .milliseconds(100))
             #expect(!link.isReady)
         }
     }
@@ -417,7 +434,11 @@ struct BridgeTests {
         let air = Air()
         let a = Phone(air, contacts: [ann.contact(bob)], cutOff: true)
         let b = Phone(air, contacts: [bob.contact(ann)], cutOff: false)
-        b.relay = { _ in Data(count: 120_000) }
+        b.relay = { _ in
+            // Only the start of the answer gets out before the text is sent.
+            for channel in air.channels { channel.isHeld = true }
+            return Data(count: 120_000)
+        }
         air.meet()
         #expect(await eventually { !a.linked.isEmpty && !b.linked.isEmpty && a.engine.canCarry })
         var answered = false
@@ -427,8 +448,13 @@ struct BridgeTests {
             return answer?.count
         }
         #expect(await eventually { !b.forwarded.isEmpty })
-        #expect(await b.engine.send(envelope: Data([1]), to: "ann"))
-        #expect(!answered)
+        var overtook = false
+        a.whenReceived = { overtook = !answered }
+        let sent = Task { @MainActor in await b.engine.send(envelope: Data([1]), to: "ann") }
+        try await Task.sleep(for: .milliseconds(50))
+        for channel in air.channels { channel.isHeld = false }
+        #expect(await sent.value)
+        #expect(overtook)
         #expect(await carried.value == 120_000)
     }
 }

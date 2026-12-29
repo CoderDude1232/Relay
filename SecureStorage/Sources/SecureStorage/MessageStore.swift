@@ -1616,6 +1616,19 @@ public final class MessageStore: @unchecked Sendable {
         }
     }
 
+    /// The relay took a message; never undoes a receipt that beat its answer.
+    public func markSent(messageId: String) throws {
+        try db.run("UPDATE messages SET status = 'sent' WHERE id = ? AND status NOT IN ('delivered', 'read')", [.text(messageId)])
+    }
+
+    /// The other phone confirmed a message itself, over Bluetooth.
+    public func markDelivered(messageId: String) throws {
+        try db.run("""
+            UPDATE messages SET status = 'delivered', delivered_at = COALESCE(delivered_at, ?)
+             WHERE id = ? AND is_outgoing = 1 AND status <> 'read'
+            """, [.integer(Int64(Date().timeIntervalSince1970 * 1000)), .text(messageId)])
+    }
+
     // MARK: - Bluetooth
 
     /// Marks a message as having come or gone over Bluetooth.
@@ -1623,11 +1636,8 @@ public final class MessageStore: @unchecked Sendable {
         try db.run("INSERT OR IGNORE INTO nearby_messages (message_id) VALUES (?)", [.text(messageId)])
     }
 
-    public func nearbyMessageIds(in conversationId: String) throws -> Set<String> {
-        Set(try db.query("""
-            SELECT n.message_id FROM nearby_messages n JOIN messages m ON m.id = n.message_id
-             WHERE m.conversation_id = ?
-            """, [.text(conversationId)]).compactMap { $0.first?.string })
+    public func nearbyMessageIds() throws -> Set<String> {
+        Set(try db.query("SELECT message_id FROM nearby_messages").compactMap { $0.first?.string })
     }
 
     /// Our texts in a chat since `since` (ms) that the relay took but the

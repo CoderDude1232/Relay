@@ -32,7 +32,7 @@ struct ContentView: View {
     private var deferredInviteCanOpen: Bool {
         model.isReady && model.deferredInvite != nil && !isLocked && model.newRecoveryKey == nil
             && !model.showSetup && !model.showPhoneOnboarding
-            && !model.showPhoneOnboarding && !model.showNotificationPrimer && !model.removedFromAccount
+            && !model.showPhoneOnboarding && !model.showNotificationPrimer && !model.showNearbyPrimer && !model.removedFromAccount
     }
 
     var body: some View {
@@ -52,6 +52,7 @@ struct ContentView: View {
                         SetupFlowView(service: service) {
                             model.showNotificationPrimer = false
                             model.showSetup = false
+                            model.showNearbyPrimer = NearbyService.needsPrimer
                         }
                     } else {
                         MainTabView(service: service)
@@ -845,6 +846,7 @@ struct MainTabView: View {
                 NotificationPermission.shared.turnOn(using: AppDelegate.current)
             }
         }
+        .modifier(NearbyPrimerPresenter(service: service, appLocked: appLocked))
         // Links from a cold start or onboarding were set before this view
         // existed, so onChange never saw them.
         .onAppear { handlePendingLinks() }

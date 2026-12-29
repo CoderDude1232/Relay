@@ -95,6 +95,36 @@ Not yet verified: everything marked ☐ below.
 - ✅ Safari: tap "Open it" once on an invite page; the next invite page opens
   Relay by itself (iOS still asks "Open this page in Relay?").
 
+## Bluetooth and bridging (NEARBY.md)
+
+Two iPhones for the first part, three for the bridge, all on this build with
+Bluetooth allowed and **Relay open on screen**. "No signal" means Airplane Mode
+with Bluetooth switched back on. A and B have chatted before; C is anyone on
+Relay, not necessarily a contact. The simulator has no Bluetooth.
+
+- ☐ Update from the previous build: What's New explains Bluetooth, then iOS
+  asks. New account: the explanation comes after the notifications one.
+- ☐ A loses signal, B stays online, both in their chat: within about 30 s both
+  show "Using Bluetooth". Texts, replies, reactions, edits and unsends cross
+  both ways, show "Bluetooth" by the time and turn to delivered.
+- ☐ Both lose signal: the same. A photo fails with Retry, and sends after
+  signal is back.
+- ☐ Signal back on A: no message appears twice, on either phone or on a linked
+  iPad; the label goes away after about 10 s.
+- ☐ Nobody nearby: "No connection. Texts will send later". Close and reopen
+  Relay, then restore signal: the text goes by itself, once.
+- ☐ **Bridge.** A has no signal, C is online next to it, B is online far away
+  (or has Bluetooth off). A shows "Using a nearby phone's connection". A texts
+  B, B replies, both arrive. C sees nothing.
+- ☐ Bridge refused: C turns off "Help Nearby Phones", or Low Power Mode on:
+  A goes back to waiting.
+- ☐ Bluetooth Messaging off on either phone: no link; iOS shows no Bluetooth use.
+- ☐ Relay leaves the screen on either phone: the label goes away in seconds.
+- ☐ Blocked person, message request, Panic Mode chat, and a safety number change
+  not accepted: never "Using Bluetooth".
+- ☐ Range, an hour's battery use, and a crowded place (many phones). Not
+  measured yet.
+
 ## Regression sweep (after any transport or crypto change)
 - 1:1 send/reply/receipts, group send, photo send, push wake with the app
   closed, call both ways, sign out and back in.

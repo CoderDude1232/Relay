@@ -75,6 +75,7 @@ struct RelayApp: App {
                                 model.showNotificationPrimer = true
                             } else {
                                 appDelegate.requestPushAuthorization()
+                                if NearbyService.needsPrimer { model.showNearbyPrimer = true }
                             }
                         }
                     }
@@ -186,6 +187,8 @@ struct RelayApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .background:
+                        // Bluetooth works only on screen, even during a call.
+                        if case .ready(let service) = model.phase { service.nearby.stop() }
                         PinLockManager.shared.didEnterBackground(
                             model: model, inCall: appDelegate.callManager.needsSignalingConnection)
                         if !appDelegate.callManager.needsSignalingConnection {

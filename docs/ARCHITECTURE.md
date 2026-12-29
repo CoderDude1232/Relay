@@ -65,6 +65,13 @@ must agree on. The wire contract itself is `proto/` plus `server/README.md`.
   signed fetch is a last resort, for an older client that is neither in the
   directory nor sending its key.
 
+- **Delivery queue.** One-to-one texts without attachments, edits, unsends,
+  reactions, receipts and sync copies are saved in `delivery_queue` before the
+  first try and removed once they're gone, so they survive the app closing.
+  Texts give up after a day, the rest after a week.
+- **Routes.** The other phone over Bluetooth, the relay, or the relay through a
+  nearby phone. See [NEARBY.md](NEARBY.md).
+
 ## Authentication
 
 - Requests are signed with `Relay-Sig` (per-request ECDSA P-256 with the
