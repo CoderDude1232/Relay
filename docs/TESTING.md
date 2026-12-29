@@ -95,12 +95,11 @@ Not yet verified: everything marked ☐ below.
 - ✅ Safari: tap "Open it" once on an invite page; the next invite page opens
   Relay by itself (iOS still asks "Open this page in Relay?").
 
-## Bluetooth and bridging (NEARBY.md)
+## Bluetooth (NEARBY.md)
 
-Two iPhones for the first part, three for the bridge, all on this build with
-Bluetooth allowed and **Relay open on screen**. "No signal" means Airplane Mode
-with Bluetooth switched back on. A and B have chatted before; C is anyone on
-Relay, not necessarily a contact. The simulator has no Bluetooth.
+Two iPhones on this build with Bluetooth allowed and **Relay open on screen**.
+"No signal" means Airplane Mode with Bluetooth switched back on. A and B have
+chatted before. The simulator has no Bluetooth.
 
 - ☐ Update from the previous build: What's New explains Bluetooth, then iOS
   asks. New account: the explanation comes after the notifications one.
@@ -113,11 +112,6 @@ Relay, not necessarily a contact. The simulator has no Bluetooth.
   iPad; the label goes away after about 10 s.
 - ☐ Nobody nearby: "No connection. Texts will send later". Close and reopen
   Relay, then restore signal: the text goes by itself, once.
-- ☐ **Bridge.** A has no signal, C is online next to it, B is online far away
-  (or has Bluetooth off). A shows "Using a nearby phone's connection". A texts
-  B, B replies, both arrive. C sees nothing.
-- ☐ Bridge refused: C turns off "Help Nearby Phones", or Low Power Mode on:
-  A goes back to waiting.
 - ☐ Bluetooth Messaging off on either phone: no link; iOS shows no Bluetooth use.
 - ☐ Relay leaves the screen on either phone: the label goes away in seconds.
 - ☐ Blocked person, message request, Panic Mode chat, and a safety number change

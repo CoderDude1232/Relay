@@ -1454,17 +1454,6 @@ public struct RelayAPIClient: Sendable {
             return try await sendDirect(request, on: session, primary: primary)
         }
         let (message, pending) = try RelayTunnel.seal(request)
-        if let carry = TunnelDetour.shared.carrier(for: request) {
-            // No connection of our own: a nearby phone passes the sealed
-            // request on (docs/NEARBY.md). It can't open it or the answer.
-            let answer = try await carry(message)
-            let inner: RelayTunnel.Response
-            do { inner = try pending.open(answer) } catch { throw RelayAPIError.malformedResponse }
-            guard let response = HTTPURLResponse(url: url, statusCode: inner.status, httpVersion: nil,
-                                                 headerFields: inner.headers), !inner.tooLarge
-            else { throw RelayAPIError.malformedResponse }
-            return (inner.body, response)
-        }
         var outer = URLRequest(url: baseURL.appending(path: "v1/t"), timeoutInterval: request.timeoutInterval)
         outer.httpMethod = "POST"
         outer.assumesHTTP3Capable = request.assumesHTTP3Capable
@@ -1490,23 +1479,6 @@ public struct RelayAPIClient: Sendable {
                                            headerFields: inner.headers)
         else { throw RelayAPIError.malformedResponse }
         return (inner.body, answer)
-    }
-
-    /// Posts a request another phone sealed to the relay, and returns the
-    /// relay's sealed answer (docs/NEARBY.md). Anonymous: it carries nothing of
-    /// ours, and neither it nor the answer can be read here.
-    public func forwardSealed(_ message: Data) async throws -> Data {
-        guard RelayTunnel.isSealedRequest(message, maxPlaintext: BridgeRequest.maxPlaintext), let primary = baseURL.host()
-        else { throw RelayAPIError.malformedResponse }
-        var outer = URLRequest(url: baseURL.appending(path: "v1/t"), timeoutInterval: 20)
-        outer.httpMethod = "POST"
-        outer.setValue("message/ohttp-req", forHTTPHeaderField: "Content-Type")
-        outer.httpBody = message
-        let (data, response) = try await route(outer, on: anonymousSession, primary: primary)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw RelayAPIError.http(status: (response as? HTTPURLResponse)?.statusCode ?? 0, message: "")
-        }
-        return data
     }
 
     /// Asks the relay for the smallest possible answer, to see whether it can

@@ -139,7 +139,7 @@ extension MessagingService {
         }
 
         do {
-            guard nearby.mayReachServer else { throw NoRouteError() }
+            guard nearby.hasServer else { throw NoRouteError() }
             switch item.kind {
             case .sync:
                 try await sendSyncCopy(item.content, timestamp: item.clientTimestamp)

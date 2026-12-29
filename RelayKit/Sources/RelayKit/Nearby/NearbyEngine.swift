@@ -3,11 +3,10 @@
 //  RelayKit
 //
 //  Runs Bluetooth messaging (docs/NEARBY.md): when to look for nearby phones,
-//  which links to keep, sending to a contact directly, and passing requests to
-//  the relay for a phone with no signal, or having one pass ours on.
+//  which links to keep, and sending to a contact directly.
 //
 //  Only while Relay is on screen. It knows nothing about messages: the app
-//  gives it sealed envelopes and sealed relay requests.
+//  gives it sealed envelopes.
 //
 
 import Foundation
@@ -20,26 +19,18 @@ public protocol NearbyEngineDelegate: AnyObject {
     func nearbyReceived(envelope: Data, from contact: String) async -> Bool
     /// A contact's phone is linked and ready for messages.
     func nearbyLinked(contact: String)
-    /// Posts a sealed request to the relay for another phone, unchanged.
-    func nearbyForward(_ request: Data) async throws -> Data
-    /// Who's linked, or whether a nearby phone will carry requests, changed.
+    /// Who's linked, or whether Bluetooth can be used, changed.
     func nearbyChanged()
-    /// The day's bridging use changed; save it.
-    func nearbyBridged(_ use: BridgeLimiter.DayUse)
 }
 
 @MainActor
 public final class NearbyEngine {
     public struct Settings: Sendable, Equatable {
         public var isOn = true
-        /// Pass on requests for nearby phones with no signal.
-        public var helpsOthers = true
-        /// Low Data Mode or Low Power Mode: no helping for now.
-        public var isSaving = false
         public init() {}
     }
 
-    /// At most this many phones at once, helped or not.
+    /// At most this many phones at once.
     static let maxLinks = 4
     /// A phone with a connection scans for the first part of each round.
     static let scanRound: TimeInterval = 20
@@ -64,7 +55,6 @@ public final class NearbyEngine {
     public private(set) var isRunning = false
     private var isCutOff = false
     private var hasServer = true
-    private var limiter: BridgeLimiter
     private var links: [NearbyLink] = []
     /// Links whose contact the delegate knows about.
     private var announced: Set<UUID> = []
@@ -74,23 +64,19 @@ public final class NearbyEngine {
 
     private struct Snapshot: Equatable {
         var contacts: Set<String> = []
-        var canCarry = false
-        var isHelping = false
         var availability = NearbyAvailability.unknown
     }
 
-    public init(radio: any NearbyRadio, deviceId: UInt32, limiter: BridgeLimiter = BridgeLimiter()) {
+    public init(radio: any NearbyRadio, deviceId: UInt32) {
         self.radio = radio
         self.deviceId = deviceId
-        self.limiter = limiter
         timing = NearbyLink.Timing()
         connectRadio()
     }
 
-    init(radio: any NearbyRadio, deviceId: UInt32, limiter: BridgeLimiter, timing: NearbyLink.Timing) {
+    init(radio: any NearbyRadio, deviceId: UInt32, timing: NearbyLink.Timing) {
         self.radio = radio
         self.deviceId = deviceId
-        self.limiter = limiter
         self.timing = timing
         connectRadio()
     }
@@ -106,11 +92,6 @@ public final class NearbyEngine {
     public var availability: NearbyAvailability { isRunning ? radio.availability : .unknown }
     /// Contacts whose phones are linked now.
     public var linkedContacts: Set<String> { Set(links.compactMap { $0.remoteDevice == nil || !$0.isReady ? nil : $0.contact?.id }) }
-    /// A nearby phone will pass requests on to the relay.
-    public var canCarry: Bool { links.contains { $0.isReady && $0.remoteStatus.canBridge } }
-    /// This phone is ready to pass requests on for another right now.
-    public var isHelping: Bool { links.contains { $0.isReady && $0.remoteStatus.isCutOff && $0.status.canBridge } }
-
     public func remoteDevice(of contact: String) -> UInt32? { link(to: contact)?.remoteDevice }
 
     private func link(to contact: String) -> NearbyLink? {
@@ -153,10 +134,6 @@ public final class NearbyEngine {
         for link in links where link.contact.map({ !allowed.contains($0.id) }) ?? false { link.close() }
     }
 
-    private func canBridge(_ now: Date) -> Bool {
-        settings.helpsOthers && !settings.isSaving && hasServer && !isCutOff && limiter.hasRoom(now: now)
-    }
-
     /// Call about once a second while running.
     public func tick(now: Date = Date()) {
         guard isRunning else { return }
@@ -170,7 +147,7 @@ public final class NearbyEngine {
     }
 
     private func update(now: Date = Date()) {
-        let status = NearbyStatus(isCutOff: isCutOff, canBridge: canBridge(now))
+        let status = NearbyStatus(isCutOff: isCutOff)
         for link in links { link.status = status }
         let active = isRunning && settings.isOn
         if !active { for link in links { link.close() } }
@@ -182,7 +159,7 @@ public final class NearbyEngine {
     }
 
     private func notifyIfChanged() {
-        let snapshot = Snapshot(contacts: linkedContacts, canCarry: canCarry, isHelping: isHelping, availability: availability)
+        let snapshot = Snapshot(contacts: linkedContacts, availability: availability)
         guard snapshot != lastSnapshot else { return }
         lastSnapshot = snapshot
         delegate?.nearbyChanged()
@@ -201,15 +178,15 @@ public final class NearbyEngine {
     }
 
     private func isUseful(_ link: NearbyLink) -> Bool {
-        // One of the two has no signal and the other can do something about it.
-        if link.contact != nil { return isCutOff || link.remoteStatus.isCutOff || (hasWork?(link.contact!.id) ?? false) }
-        return (isCutOff && link.remoteStatus.canBridge) || (link.remoteStatus.isCutOff && link.status.canBridge)
+        // A contact, and one of the two has no signal.
+        guard let contact = link.contact else { return false }
+        return isCutOff || link.remoteStatus.isCutOff || (hasWork?(contact.id) ?? false)
     }
 
     private func opened(_ channel: any NearbyChannel) {
         guard isRunning, settings.isOn, links.count < Self.maxLinks, let delegate else { return channel.close() }
         let link = NearbyLink(channel: channel, contacts: delegate.nearbyContacts(), deviceId: deviceId,
-                              status: NearbyStatus(isCutOff: isCutOff, canBridge: canBridge(Date())), timing: timing)
+                              status: NearbyStatus(isCutOff: isCutOff), timing: timing)
         links.append(link)
         link.onReady = { [weak self, weak link] in link.map { self?.ready($0) } }
         link.onStatus = { [weak self, weak link] in
@@ -224,10 +201,6 @@ public final class NearbyEngine {
         link.onEnvelope = { [weak self, weak link] envelope in
             guard let contact = link?.contact?.id, let delegate = self?.delegate else { return false }
             return await delegate.nearbyReceived(envelope: envelope, from: contact)
-        }
-        link.onBridge = { [weak self, weak link] request in
-            guard let self, let link else { return .refused }
-            return await self.forward(request, for: link)
         }
         link.start()
     }
@@ -250,7 +223,6 @@ public final class NearbyEngine {
     }
 
     private func closed(_ link: NearbyLink) {
-        limiter.forget(link: link.id)
         announced.remove(link.id)
         // Never got as far as saying hello: leave it alone for a while.
         if link.contact == nil, Date().timeIntervalSince(link.openedAt) < 15, !link.wasReady { ignore(link) }
@@ -264,42 +236,5 @@ public final class NearbyEngine {
     public func send(envelope: Data, to contact: String) async -> Bool {
         guard let link = link(to: contact) else { return false }
         return await link.send(envelope: envelope)
-    }
-
-    // MARK: Bridging
-
-    /// Passes a request on for the phone at the other end of `link`.
-    private func forward(_ request: Data, for link: NearbyLink) async -> BridgeAnswer {
-        guard canBridge(Date()), let delegate else { return .refused }
-        guard limiter.begin(link: link.id, request: request) == nil else { return .refused }
-        var received = 0
-        defer {
-            limiter.finish(link: link.id, answerBytes: received)
-            delegate.nearbyBridged(limiter.today)
-        }
-        do {
-            let answer = try await delegate.nearbyForward(request)
-            received = answer.count
-            return answer.count <= BridgeRequest.maxAnswer ? .ok(answer) : .tooLarge
-        } catch {
-            return .failed
-        }
-    }
-
-    /// Has a nearby phone pass one of our sealed requests to the relay. Tries
-    /// another only if the first never sent it.
-    public func carry(_ request: Data) async throws -> Data {
-        guard request.count <= RelayTunnel.sealedRequestOverhead + BridgeRequest.maxPlaintext else {
-            throw URLError(.dataLengthExceedsMaximum)
-        }
-        for link in links where link.isReady && link.remoteStatus.canBridge {
-            switch await link.bridge(request) {
-            case .ok(let answer): return answer
-            case .refused: continue
-            case .tooLarge: throw URLError(.dataLengthExceedsMaximum)
-            case .failed: throw URLError(.networkConnectionLost)
-            }
-        }
-        throw URLError(.notConnectedToInternet)
     }
 }

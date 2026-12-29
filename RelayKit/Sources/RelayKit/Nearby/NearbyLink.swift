@@ -3,8 +3,7 @@
 //  RelayKit
 //
 //  One encrypted Bluetooth link: the handshake (NearbyCrypto), then small
-//  numbered messages in both directions. Messages are cut into fragments so a
-//  text can overtake a long relay answer already on its way.
+//  numbered messages in both directions, cut into fragments.
 //
 
 import Foundation
@@ -13,25 +12,11 @@ import Foundation
 struct NearbyStatus: Equatable, Sendable {
     /// No connection to the relay.
     var isCutOff: Bool
-    /// Will pass on requests to the relay.
-    var canBridge: Bool
 
-    var byte: UInt8 { (isCutOff ? 1 : 0) | (canBridge ? 2 : 0) }
-    init(isCutOff: Bool, canBridge: Bool) {
-        self.isCutOff = isCutOff
-        self.canBridge = canBridge
-    }
-    init(byte: UInt8) { self.init(isCutOff: byte & 1 != 0, canBridge: byte & 2 != 0) }
-}
-
-enum BridgeAnswer: Sendable, Equatable {
-    case ok(Data)
-    /// The helper has done enough for now, or lost its own connection. The
-    /// request never left it, so another helper may be asked.
-    case refused
-    /// The helper sent it and something went wrong; it may have arrived.
-    case failed
-    case tooLarge
+    var byte: UInt8 { isCutOff ? 1 : 0 }
+    init(isCutOff: Bool) { self.isCutOff = isCutOff }
+    /// Other bits are for later versions.
+    init(byte: UInt8) { self.init(isCutOff: byte & 1 != 0) }
 }
 
 @MainActor
@@ -39,7 +24,6 @@ final class NearbyLink {
     enum Kind: UInt8 {
         case offer = 1, answer, status, device
         case envelope = 16, stored, notStored
-        case bridge = 32, bridged, bridgeRefused, bridgeFailed, bridgeTooLarge
         case ping = 64
 
         /// Largest whole message accepted.
@@ -47,10 +31,8 @@ final class NearbyLink {
             switch self {
             case .offer: 1 + NearbyHandshake.tagCount * NearbyHandshake.tagLength
             case .answer: 1 + NearbyHandshake.tagLength
-            case .status, .device, .stored, .notStored, .bridgeRefused, .bridgeFailed, .bridgeTooLarge, .ping: 16
+            case .status, .device, .stored, .notStored, .ping: 16
             case .envelope: NearbyLink.maxEnvelope
-            case .bridge: RelayTunnel.sealedRequestOverhead + BridgeRequest.maxPlaintext
-            case .bridged: BridgeRequest.maxAnswer
             }
         }
     }
@@ -58,7 +40,6 @@ final class NearbyLink {
     struct Timing: Sendable {
         var handshake: Duration = .seconds(10)
         var envelope: Duration = .seconds(8)
-        var bridge: Duration = .seconds(30)
         var pingEvery: TimeInterval = 10
         var deadAfter: TimeInterval = 25
         init() {}
@@ -68,8 +49,7 @@ final class NearbyLink {
     /// Plaintext per fragment, after its 6-byte header.
     nonisolated static let fragmentSize = 1024
     private static let fragmentHeader = 6
-    /// Bytes handed to the radio before waiting, so urgent messages aren't
-    /// stuck behind a long one.
+    /// Bytes handed to the radio before waiting for it to catch up.
     private static let highWater = 4096
 
     let id = UUID()
@@ -89,13 +69,13 @@ final class NearbyLink {
     private(set) var contact: NearbyContact?
     /// Their Relay device, told only to a contact.
     private(set) var remoteDevice: UInt32?
-    private(set) var remoteStatus = NearbyStatus(isCutOff: false, canBridge: false)
+    private(set) var remoteStatus = NearbyStatus(isCutOff: false)
     private(set) var lastUsed = Date()
     private var lastReceived = Date()
     private var lastSent = Date()
 
     var status: NearbyStatus {
-        didSet { if status != oldValue, isReady { enqueue(.status, 0, Data([status.byte]), urgent: true) } }
+        didSet { if status != oldValue, isReady { enqueue(.status, 0, Data([status.byte])) } }
     }
 
     var onReady: (() -> Void)?
@@ -103,7 +83,6 @@ final class NearbyLink {
     var onClose: (() -> Void)?
     /// An envelope from the contact; true once it's safely stored.
     var onEnvelope: ((Data) async -> Bool)?
-    var onBridge: ((Data) async -> BridgeAnswer)?
 
     /// The same on both phones, to agree on which of two links to keep.
     var tieBreaker: Data { keys?.transcript ?? Data() }
@@ -144,14 +123,10 @@ final class NearbyLink {
         channel.onReceive = nil
         channel.onDrained = nil
         channel.onClose = nil
-        urgent = []
-        bulk = []
+        outbox = []
         let waiting = envelopesWaiting.values
         envelopesWaiting = [:]
         for w in waiting { w.resume(returning: false) }
-        let carried = bridgesWaiting.values
-        bridgesWaiting = [:]
-        for w in carried { w.resume(returning: .failed) }
         onClose?()
     }
 
@@ -159,14 +134,13 @@ final class NearbyLink {
     func tick(now: Date = Date()) {
         guard isReady else { return }
         if now.timeIntervalSince(lastReceived) > timing.deadAfter { return close() }
-        if now.timeIntervalSince(lastSent) > timing.pingEvery { enqueue(.ping, 0, Data(), urgent: true) }
+        if now.timeIntervalSince(lastSent) > timing.pingEvery { enqueue(.ping, 0, Data()) }
     }
 
     // MARK: Requests
 
     private var nextId: UInt32 = 1
     private var envelopesWaiting: [UInt32: CheckedContinuation<Bool, Never>] = [:]
-    private var bridgesWaiting: [UInt32: CheckedContinuation<BridgeAnswer, Never>] = [:]
 
     private func takeId() -> UInt32 {
         defer { nextId &+= 1 }
@@ -182,26 +156,10 @@ final class NearbyLink {
         let limit = timing.envelope
         return await withCheckedContinuation { continuation in
             envelopesWaiting[id] = continuation
-            enqueue(.envelope, id, envelope, urgent: true)
+            enqueue(.envelope, id, envelope)
             Task { [weak self] in
                 try? await Task.sleep(for: limit)
                 self?.envelopesWaiting.removeValue(forKey: id)?.resume(returning: false)
-            }
-        }
-    }
-
-    /// Asks the other phone to pass a sealed request on to the relay.
-    func bridge(_ request: Data) async -> BridgeAnswer {
-        guard isReady, remoteStatus.canBridge, request.count <= Kind.bridge.limit else { return .refused }
-        lastUsed = Date()
-        let id = takeId()
-        let limit = timing.bridge
-        return await withCheckedContinuation { continuation in
-            bridgesWaiting[id] = continuation
-            enqueue(.bridge, id, request, urgent: false)
-            Task { [weak self] in
-                try? await Task.sleep(for: limit)
-                self?.bridgesWaiting.removeValue(forKey: id)?.resume(returning: .failed)
             }
         }
     }
@@ -214,12 +172,11 @@ final class NearbyLink {
         let body: Data
         var offset = 0
     }
-    private var urgent: [Outgoing] = []
-    private var bulk: [Outgoing] = []
+    private var outbox: [Outgoing] = []
 
-    private func enqueue(_ kind: Kind, _ id: UInt32, _ body: Data, urgent isUrgent: Bool) {
+    private func enqueue(_ kind: Kind, _ id: UInt32, _ body: Data) {
         guard !isClosed else { return }
-        if isUrgent { urgent.append(Outgoing(kind: kind, id: id, body: body)) } else { bulk.append(Outgoing(kind: kind, id: id, body: body)) }
+        outbox.append(Outgoing(kind: kind, id: id, body: body))
         pump()
     }
 
@@ -231,13 +188,8 @@ final class NearbyLink {
         isPumping = true
         defer { isPumping = false }
         while !isClosed, channel.queuedBytes < Self.highWater {
-            if !urgent.isEmpty {
-                if writeFragment(&urgent[0]) { urgent.removeFirst() }
-            } else if !bulk.isEmpty {
-                if writeFragment(&bulk[0]) { bulk.removeFirst() }
-            } else {
-                return
-            }
+            guard !outbox.isEmpty else { return }
+            if writeFragment(&outbox[0]) { outbox.removeFirst() }
         }
     }
 
@@ -262,7 +214,7 @@ final class NearbyLink {
 
     private struct Partial { var id: UInt32; var body: Data }
     /// At most one message of each kind is in pieces at a time, since a sender
-    /// finishes one before starting the next of the same urgency.
+    /// finishes one before starting the next.
     private var partials: [Kind: Partial] = [:]
 
     private func received(_ data: Data) {
@@ -276,7 +228,7 @@ final class NearbyLink {
                 self.handshake = nil
                 input = Data(input.dropFirst(NearbyHandshake.helloLength))
                 if channel.isInitiator, let keys {
-                    enqueue(.offer, 0, Data([status.byte]) + NearbyHandshake.offer(contacts, transcript: keys.transcript), urgent: true)
+                    enqueue(.offer, 0, Data([status.byte]) + NearbyHandshake.offer(contacts, transcript: keys.transcript))
                 }
             }
             while !isClosed, input.count >= 2 {
@@ -317,11 +269,11 @@ final class NearbyLink {
             guard !channel.isInitiator, let keys, body.count == kind.limit else { throw NearbyError.malformed }
             remoteStatus = NearbyStatus(byte: body[body.startIndex])
             let match = NearbyHandshake.recognise(offer: body.dropFirst(), contacts: contacts, transcript: keys.transcript)
-            enqueue(.answer, 0, Data([status.byte]) + NearbyHandshake.answer(to: match, transcript: keys.transcript), urgent: true)
+            enqueue(.answer, 0, Data([status.byte]) + NearbyHandshake.answer(to: match, transcript: keys.transcript))
             // Sealed synchronously only if the radio had room; the keys may
             // not change until it's written.
             isPumping = true
-            while !urgent.isEmpty { if writeFragment(&urgent[0]) { urgent.removeFirst() } }
+            while !outbox.isEmpty { if writeFragment(&outbox[0]) { outbox.removeFirst() } }
             isPumping = false
             ready(match)
         case .answer:
@@ -337,29 +289,14 @@ final class NearbyLink {
             remoteDevice = body.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
             onStatus?()
         case .envelope:
-            guard contact != nil, let onEnvelope else { return enqueue(.notStored, id, Data(), urgent: true) }
+            guard contact != nil, let onEnvelope else { return enqueue(.notStored, id, Data()) }
             lastUsed = Date()
             Task { [weak self] in
                 let stored = await onEnvelope(body)
-                self?.enqueue(stored ? .stored : .notStored, id, Data(), urgent: true)
+                self?.enqueue(stored ? .stored : .notStored, id, Data())
             }
         case .stored, .notStored:
             envelopesWaiting.removeValue(forKey: id)?.resume(returning: kind == .stored)
-        case .bridge:
-            guard let onBridge else { return enqueue(.bridgeRefused, id, Data(), urgent: true) }
-            lastUsed = Date()
-            Task { [weak self] in
-                switch await onBridge(body) {
-                case .ok(let answer) where answer.count <= BridgeRequest.maxAnswer: self?.enqueue(.bridged, id, answer, urgent: false)
-                case .ok, .tooLarge: self?.enqueue(.bridgeTooLarge, id, Data(), urgent: true)
-                case .refused: self?.enqueue(.bridgeRefused, id, Data(), urgent: true)
-                case .failed: self?.enqueue(.bridgeFailed, id, Data(), urgent: true)
-                }
-            }
-        case .bridged: bridgesWaiting.removeValue(forKey: id)?.resume(returning: .ok(body))
-        case .bridgeRefused: bridgesWaiting.removeValue(forKey: id)?.resume(returning: .refused)
-        case .bridgeFailed: bridgesWaiting.removeValue(forKey: id)?.resume(returning: .failed)
-        case .bridgeTooLarge: bridgesWaiting.removeValue(forKey: id)?.resume(returning: .tooLarge)
         case .ping: break
         }
     }
@@ -372,7 +309,7 @@ final class NearbyLink {
         if match != nil {
             var device = Data()
             withUnsafeBytes(of: deviceId.bigEndian) { device.append(contentsOf: $0) }
-            enqueue(.device, 0, device, urgent: true)
+            enqueue(.device, 0, device)
         }
         onReady?()
     }

@@ -304,7 +304,6 @@ struct SettingsView: View {
         ("Scam Warnings", "scam fraud warning", .privacy),
         ("Send Delay", "delay timing jitter", .privacy),
         ("Bluetooth Messaging", "bluetooth nearby offline no signal", .privacy),
-        ("Help Nearby Phones", "bluetooth bridge nearby offline signal relay", .privacy),
         ("Proxy", "proxy blocked censorship connect", .proxy),
         ("Data & Retention", "retention server stores policy legal", .about),
         ("Privacy Policy", "privacy policy terms legal", .about),

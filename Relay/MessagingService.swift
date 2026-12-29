@@ -246,7 +246,7 @@ final class MessagingService {
     private(set) var blockedSafetyWarningConversationId: String?
     private var pathMonitor: NWPathMonitor?
     private(set) var isOnWifi: Bool = true
-    /// Bluetooth messaging and bridging (Nearby/, docs/NEARBY.md).
+    /// Bluetooth messaging (Nearby/, docs/NEARBY.md).
     @ObservationIgnored private(set) lazy var nearby = NearbyService(service: self)
     /// Queue entries being sent right now, and people whose queue is being
     /// worked through (Nearby/MessagingService+Delivery.swift).
@@ -892,14 +892,11 @@ final class MessagingService {
     /// envelope id makes overlap with the socket harmless.
     private func runQueuePollLoop() async {
         while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(TunnelDetour.shared.isActive ? 10 : 5))
+            try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
             // Keyed on the socket, not connectionState (which may be "connected" via QUIC).
-            let bridged = TunnelDetour.shared.isActive
-            guard !socketLive || bridged else { continue }
-            // Through a nearby phone, a few messages at a time.
-            guard let envelopes = try? await bridged
-                ? api.fetchQueue(pageSize: 5, maxPages: 2) : api.fetchQueue() else { continue }
+            guard !socketLive else { continue }
+            guard let envelopes = try? await api.fetchQueue() else { continue }
             for envelope in envelopes {
                 await handleEnvelope(envelope)
             }
@@ -924,7 +921,7 @@ final class MessagingService {
 
     /// Acks over the WebSocket when live, else over REST.
     private func ackEnvelope(_ id: String) async {
-        if socketLive, !TunnelDetour.shared.isActive, let socket {
+        if socketLive, let socket {
             try? await socket.ack(envelopeId: id)
         } else {
             try? await api.ackMessage(envelopeId: id)
@@ -5375,7 +5372,7 @@ final class MessagingService {
         if let saved = savedSenderCertificate() {
             if saved.renewAfter > Date() { return saved.data }
             // Still good: use it if a new one can't be had right now.
-            guard nearby.mayReachServer, let fetched = try? await api.deliveryCertificate() else { return saved.data }
+            guard nearby.hasServer, let fetched = try? await api.deliveryCertificate() else { return saved.data }
             saveSenderCertificate(fetched)
             return fetched.certificate
         }

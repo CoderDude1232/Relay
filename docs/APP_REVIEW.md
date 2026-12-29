@@ -114,11 +114,10 @@ transcription, on device), Bluetooth (texting people nearby with no signal; see
 below).
 
 BLUETOOTH: with Relay open on two iPhones whose users have chatted, texts go
-straight between them over Bluetooth when one has no internet connection. A
-phone with a connection can also pass on an encrypted message for a nearby Relay
-user who has none; it can't read it. Both are on by default after the permission
-prompt and can be turned off in Profile → Privacy. Relay uses Bluetooth only
-while it's on screen (no background mode) and never shows who is nearby. To try
+straight between them over Bluetooth when one has no internet connection. It is
+on by default after the permission prompt and can be turned off in Profile →
+Privacy. Relay uses Bluetooth only while it's on screen (no background mode) and
+never shows who is nearby. To try
 it: put one phone in Airplane Mode, turn Bluetooth back on, and open the same
 chat on both.
 

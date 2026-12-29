@@ -6,7 +6,7 @@
 //  person, and the edits, unsends, reactions, receipts and copies for our own
 //  devices that used to be lost when a send failed. Each entry holds the
 //  message itself and is encrypted for its recipient when it goes, so it isn't
-//  tied to a route (the relay, Bluetooth, or a nearby phone) or to keys that
+//  tied to a route (the relay or Bluetooth) or to keys that
 //  may have changed while it waited.
 //
 //  Entries for one person go in order. The table is in the encrypted database,

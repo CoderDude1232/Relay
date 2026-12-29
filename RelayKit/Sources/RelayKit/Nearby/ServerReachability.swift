@@ -11,8 +11,7 @@
 import Foundation
 
 /// When the relay last answered this phone directly. Every tunnel answer, and
-/// everything the WebSocket receives, counts; answers that came back through a
-/// nearby phone's connection don't.
+/// everything the WebSocket receives, counts.
 public final class ServerContact: @unchecked Sendable {
     public static let shared = ServerContact()
 

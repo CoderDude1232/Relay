@@ -69,8 +69,8 @@ must agree on. The wire contract itself is `proto/` plus `server/README.md`.
   reactions, receipts and sync copies are saved in `delivery_queue` before the
   first try and removed once they're gone, so they survive the app closing.
   Texts give up after a day, the rest after a week.
-- **Routes.** The other phone over Bluetooth, the relay, or the relay through a
-  nearby phone. See [NEARBY.md](NEARBY.md).
+- **Routes.** The other phone over Bluetooth, or the relay. See
+  [NEARBY.md](NEARBY.md).
 
 ## Authentication
 

@@ -14,21 +14,17 @@ import RelayKit
 import SecureStorage
 import UIKit
 
-/// Bluetooth messaging settings. Both on unless switched off.
+/// The Bluetooth messaging setting. On unless switched off.
 nonisolated enum NearbyPreferences {
     static let enabledKey = "relay.nearby"
-    static let helpOthersKey = "relay.nearbyHelpOthers"
 
     static var isEnabled: Bool { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
-    static var helpsOthers: Bool { UserDefaults.standard.object(forKey: helpOthersKey) as? Bool ?? true }
 }
 
 /// What a chat says about its connection when it isn't simply online.
 enum NearbyStatus: Equatable {
     /// Linked straight to this person's phone.
     case usingBluetooth
-    /// Someone else's phone is passing messages to the relay.
-    case throughNearbyPhone
     /// No signal, and nobody in reach yet.
     case waiting
     /// No signal, and Bluetooth is off, not allowed or not asked for yet.
@@ -44,9 +40,6 @@ final class NearbyService: NearbyEngineDelegate {
     /// The relay is answering this phone directly.
     private(set) var hasServer = true
     private(set) var linkedPeople: Set<String> = []
-    private(set) var isCarried = false
-    /// Passing requests on for another phone right now.
-    private(set) var isHelping = false
     private(set) var availability = NearbyAvailability.unknown
     private(set) var hasCertificate = true
     /// Messages that came or went over Bluetooth.
@@ -63,13 +56,9 @@ final class NearbyService: NearbyEngineDelegate {
     @ObservationIgnored private var retryWait: TimeInterval = 15
     @ObservationIgnored private let log = RelayLog("nearby")
 
-    private static let bridgeUseKey = "relay.nearbyBridgeUse"
-
     init(service: MessagingService) {
         self.service = service
-        let use = UserDefaults.standard.data(forKey: Self.bridgeUseKey)
-            .flatMap { try? JSONDecoder().decode(BridgeLimiter.DayUse.self, from: $0) }
-        engine = NearbyEngine(radio: radio, deviceId: service.credentials.deviceId, limiter: BridgeLimiter(today: use ?? .init()))
+        engine = NearbyEngine(radio: radio, deviceId: service.credentials.deviceId)
         engine.delegate = self
         engine.hasWork = { [weak service] in service?.hasQueued(for: $0) ?? false }
         messageIds = (try? service.storage.messages.nearbyMessageIds()) ?? []
@@ -98,7 +87,6 @@ final class NearbyService: NearbyEngineDelegate {
         probe?.cancel()
         probe = nil
         engine.stop()
-        TunnelDetour.shared.set(nil)
         // Nothing is known until the next check; sends just try.
         isCutOff = false
         hasServer = true
@@ -146,8 +134,6 @@ final class NearbyService: NearbyEngineDelegate {
 
         var settings = NearbyEngine.Settings()
         settings.isOn = NearbyPreferences.isEnabled
-        settings.helpsOthers = NearbyPreferences.helpsOthers
-        settings.isSaving = service.isLowDataMode || ProcessInfo.processInfo.isLowPowerModeEnabled
         engine.settings = settings
         engine.isEager = service.openDirectPeer
             .map { service.hasUndelivered(to: $0) } ?? false
@@ -158,7 +144,7 @@ final class NearbyService: NearbyEngineDelegate {
         }
         engine.tick()
 
-        if mayReachServer, Date() >= retryAt {
+        if hasServer, Date() >= retryAt {
             // Something may have failed without the connection going away.
             retryAt = Date().addingTimeInterval(retryWait)
             retryWait = min(retryWait * 2, 600)
@@ -184,29 +170,12 @@ final class NearbyService: NearbyEngineDelegate {
         hasServer = reachability.hasServer
         log.info("reach: cut off \(isCutOff), relay answering \(hasServer)")
         engine.reachabilityChanged(isCutOff: isCutOff, hasServer: hasServer)
-        updateDetour()
         if isCutOff { hasCertificate = service.savedSenderCertificate() != nil }
         if hasServer, !hadServer { routeAppeared(service) }
         if !hasServer, hadServer { service.connectionLost() }
     }
 
     // MARK: Routes
-
-    /// A send to the relay could work: directly, or through a nearby phone.
-    var mayReachServer: Bool { hasServer || TunnelDetour.shared.isActive }
-
-    private func updateDetour() {
-        let engine = engine
-        let wanted = !hasServer && engine.canCarry
-        guard wanted != TunnelDetour.shared.isActive else { return }
-        if wanted {
-            TunnelDetour.shared.set { request in try await engine.carry(request) }
-        } else {
-            TunnelDetour.shared.set(nil)
-        }
-        isCarried = wanted
-        if wanted, let service { routeAppeared(service) }
-    }
 
     private func routeAppeared(_ service: MessagingService) {
         retryWait = 15
@@ -225,7 +194,6 @@ final class NearbyService: NearbyEngineDelegate {
     func status(forPeer peer: String?) -> NearbyStatus? {
         if let peer, linkedPeople.contains(peer) { return .usingBluetooth }
         guard isCutOff, !hasServer else { return nil }
-        if isCarried { return .throughNearbyPhone }
         guard NearbyPreferences.isEnabled else { return .waiting }
         if !hasCertificate { return .needsConnection }
         switch availability {
@@ -259,20 +227,9 @@ final class NearbyService: NearbyEngineDelegate {
         Task { await service.catchUpNearby(contact) }
     }
 
-    func nearbyForward(_ request: Data) async throws -> Data {
-        guard let service else { throw URLError(.cancelled) }
-        return try await service.api.forwardSealed(request)
-    }
-
     func nearbyChanged() {
         linkedPeople = engine.linkedContacts
-        isHelping = engine.isHelping
         availability = engine.availability
-        updateDetour()
-    }
-
-    func nearbyBridged(_ use: BridgeLimiter.DayUse) {
-        if let data = try? JSONEncoder().encode(use) { UserDefaults.standard.set(data, forKey: Self.bridgeUseKey) }
     }
 }
 
@@ -282,10 +239,9 @@ extension MessagingService {
         conversations.first { $0.id == activeConversationId && !$0.isGroup }?.peerAccount
     }
 
-    /// The relay can be reached again, directly or through a nearby phone.
+    /// The relay can be reached again.
     func routeAppeared() {
         sendEverythingQueued()
-        guard nearby.hasServer else { return }
         backoffSleep?.cancel()
         Task { await resendPendingSends() }
     }

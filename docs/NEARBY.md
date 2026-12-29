@@ -1,16 +1,11 @@
-# Bluetooth messaging and bridging
+# Bluetooth messaging
 
-What Relay does when a phone has no signal and other phones running Relay are
-close by:
+Two people who chat can text phone to phone when one of them has no signal and
+they're close by.
 
-1. **Direct.** Two people who chat text each other phone to phone.
-2. **Bridge.** A phone with a connection passes a cut-off phone's encrypted
-   requests to the relay and brings the answers back.
-
-Both work only while Relay is **on screen on both phones**. There is no
-Bluetooth background mode. Both are on by default (Profile → Privacy → Bluetooth
-Messaging, Help Nearby Phones), after iOS's own permission prompt. The server
-needed no changes.
+It works only while Relay is **on screen on both phones**. There is no Bluetooth
+background mode. It's on by default (Profile → Privacy → Bluetooth Messaging),
+after iOS's own permission prompt. The server needed no changes.
 
 ## Pieces
 
@@ -20,7 +15,6 @@ needed no changes.
 | `RelayKit/Nearby/NearbyRadio` | The radio as a protocol, so another transport can replace Bluetooth |
 | `RelayKit/Nearby/NearbyCrypto`, `NearbyLink` | The encrypted link |
 | `RelayKit/Nearby/NearbyEngine` | When to look, which links to keep |
-| `RelayKit/Nearby/BridgeLimits`, `TunnelDetour` | What a helper carries; sending the tunnel's requests another way |
 | `SecureStorage/DeliveryQueue` | The saved outbox |
 | `Relay/Nearby/` | Core Bluetooth, the app side, the UI |
 
@@ -32,7 +26,8 @@ needed no changes.
 - A cut-off phone advertises one fixed service id, nothing else, and scans. A
   phone with a connection scans 5 seconds in every 20, or all the time while a
   chat with an undelivered text is open.
-- At most 4 links. A phone with nothing to offer is left alone for 3 minutes.
+- At most 4 links. A stranger's phone is dropped after the handshake and left
+  alone for 3 minutes.
 
 ## The link
 
@@ -71,42 +66,13 @@ lasts a week, so a phone offline longer than that has to connect once.
 - The recipient's other devices, and the sender's own, get their copies from
   the relay later.
 
-## Bridge
+## Left out: bridging
 
-Every request Relay makes is already sealed to the relay's tunnel key
-([TUNNEL.md](TUNNEL.md)). When a phone is cut off, that sealed request goes over
-Bluetooth to the helper, which posts it unchanged and returns the sealed answer.
-
-| | Learns |
-| --- | --- |
-| Helper | That a nearby phone is using Relay; the size and time of its requests. Not who, to whom, or what |
-| Relay | What it always does, but with the **helper's IP address** |
-| Cut-off phone | That a nearby phone helped. Not whose, unless they're contacts |
-
-A helper can hold back or delay a request, like any network can. It can't change
-one: the tunnel rejects that.
-
-Protection for the helper:
-
-- It posts to the relay's tunnel address and nowhere else, so this is no general
-  way onto the internet.
-- Requests up to 64 KB, answers up to 128 KB. That fits texts, not photos.
-- Per phone: 2 at once, a burst of 20 then one every 2 seconds, 2 MB a link.
-- Overall: 4 at once, a burst of 40 then one a second, 10 MB a day.
-- Paused in Low Data Mode and Low Power Mode. Off with its own switch.
-
-The relay's own limits and one-use send tokens still apply to the cut-off phone,
-so a bridge gives a spammer nothing extra.
-
-## Choices worth a second look
-
-- **Anyone on Relay can be helped, not only contacts.** The helper can't tell who
-  is asking without that person giving themselves away.
-- **Traffic from strangers comes from the helper's IP address.** The relay could
-  tag bridged requests so abuse isn't blamed on the helper; it doesn't yet.
-- **The daily 10 MB counts against mobile data too.**
+A phone with a connection could pass a cut-off phone's sealed requests on to the
+relay. That was built and then taken out before release; the code is in commit
+`0074e53` of pull request 10.
 
 ## Not known yet
 
 Range, battery use, and behaviour among hundreds of phones (a stadium) need real
-devices. The limits above are estimates.
+devices.
